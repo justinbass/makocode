@@ -55,6 +55,8 @@ static void* watch_platform_free_pointer=nullptr;
 static unsigned long watch_platform_free_count=0;
 static thread_local size_t test_allocation_fill_size=0u;
 static thread_local unsigned char test_allocation_fill_value=0u;
+static size_t test_fake_allocation_at_least=0u;
+static size_t test_fake_allocation_requested=0u;
 extern "C" void* makocode_test_malloc(size_t size);
 extern "C" void makocode_test_free(void* ptr);
 
@@ -63,6 +65,7 @@ extern "C" void makocode_test_free(void* ptr);
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -79,6 +82,10 @@ extern char** environ;
 #undef main
 
 extern "C" void* makocode_test_malloc(size_t size) {
+    if(test_fake_allocation_at_least&&size>=test_fake_allocation_at_least){
+        test_fake_allocation_requested=size;
+        return std::malloc(64u);
+    }
     if(size==4096ul)++minify_4096_allocation_count;
     unsigned long allocation_index=0;
     if(minify_allocation_failure_at||record_platform_allocation_sizes){
@@ -2460,6 +2467,25 @@ static void chacha20_poly1305_vector_case() {
                 (!plaintext.size() ||
                  memcmp(decoded.data, plaintext.data(), plaintext.size()) == 0),
                 label + ": decryption failed");
+        if (ciphertext.size > 0u) {
+            makocode::ByteBuffer failed_decode;
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_at = 1ul;
+            auth_failed = true;
+            bool allocation_failure_result = MetadataTile::chacha20_poly1305_decrypt(
+                (const u8*)key.data(), (const u8*)nonce.data(),
+                ciphertext.data, ciphertext.size, (const u8*)aad.data(), aad.size(),
+                failed_decode, tag, &auth_failed);
+            unsigned long allocation_failure_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            require(!allocation_failure_result && failed_decode.size == 0u &&
+                        !auth_failed && allocation_failure_size >= plaintext.size(),
+                    label + ": plaintext allocation failure was not propagated (result=" +
+                        std::to_string(allocation_failure_result) + ", size=" +
+                        std::to_string(failed_decode.size) + ", auth=" +
+                        std::to_string(auth_failed) + ", failed_bytes=" +
+                        std::to_string(allocation_failure_size) + ")");
+        }
         tag[0] ^= 1u;
         require(!MetadataTile::chacha20_poly1305_decrypt(
                     (const u8*)key.data(), (const u8*)nonce.data(),
@@ -2495,6 +2521,52 @@ static void chacha20_poly1305_vector_case() {
                  "000102030405060708090a0b", "000102030405060708090a0b0c0d0e0f",
                  "", "36744a8792bab9b41cce2ab3a75d45b7",
                  "independent empty-message vector");
+
+    u8 exhausted_counter_key[32] = {};
+    u8 exhausted_counter_nonce[12] = {};
+    u8 exhausted_counter_input[65] = {};
+    u8 exhausted_counter_output[65];
+    memset(exhausted_counter_output, 0xA5, sizeof(exhausted_counter_output));
+    require(!MetadataTile::chacha20_xor(
+                exhausted_counter_key, exhausted_counter_nonce, 0xFFFFFFFFu,
+                exhausted_counter_input, exhausted_counter_output,
+                sizeof(exhausted_counter_input)) &&
+                exhausted_counter_output[0] == 0xA5u &&
+                exhausted_counter_output[64] == 0xA5u,
+            "ChaCha20 accepted input that would wrap the block counter");
+
+    u8 oversized_key[32] = {};
+    u8 oversized_nonce[12] = {};
+    u8 oversized_tag[16] = {};
+    u8 oversized_input = 0u;
+    const usize chacha20_length_limit = (usize)0xFFFFFFFFu * 64u;
+    makocode::ByteBuffer oversized_ciphertext;
+    test_fake_allocation_requested = 0u;
+    test_fake_allocation_at_least = chacha20_length_limit + 1u;
+    bool oversized_result = MetadataTile::chacha20_poly1305_encrypt(
+        oversized_key, oversized_nonce, &oversized_input,
+        chacha20_length_limit + 1u, nullptr, 0u, oversized_ciphertext,
+        oversized_tag);
+    size_t fake_allocation_requested = test_fake_allocation_requested;
+    test_fake_allocation_at_least = 0u;
+    require(!oversized_result && oversized_ciphertext.size == 0u &&
+                !oversized_ciphertext.data &&
+                fake_allocation_requested > chacha20_length_limit,
+            "oversized ChaCha20 input did not release rejected ciphertext storage");
+
+    makocode::ByteBuffer allocation_failed_ciphertext;
+    u8 allocation_failure_tag[16];
+    memset(allocation_failure_tag, 0xA5, sizeof(allocation_failure_tag));
+    minify_allocation_count = 0ul;
+    minify_allocation_failure_at = 1ul;
+    bool allocation_failure_result = MetadataTile::chacha20_poly1305_encrypt(
+        oversized_key, oversized_nonce, &oversized_input, 1u, nullptr, 0u,
+        allocation_failed_ciphertext, allocation_failure_tag);
+    minify_allocation_failure_at = 0ul;
+    require(!allocation_failure_result && !allocation_failed_ciphertext.data &&
+                allocation_failed_ciphertext.size == 0u &&
+                allocation_failure_tag[0] == 0xA5u,
+            "ciphertext allocation failure was not propagated");
 }
 
 static void secure_random_padding_case() {
@@ -2506,6 +2578,44 @@ static void secure_random_padding_case() {
     require(first.size == second.size && first.size == 4096u &&
             memcmp(first.data, second.data, first.size) != 0,
             "padding repeated across independent random fills");
+
+    struct rlimit saved_limit = {};
+    require(getrlimit(RLIMIT_NOFILE, &saved_limit) == 0,
+            "could not read descriptor limit for secure-random failure case");
+    int highest_open_fd = 2;
+    rlim_t scan_limit = saved_limit.rlim_cur;
+    if (scan_limit > 4096u) scan_limit = 4096u;
+    for (int fd = 0; (rlim_t)fd < scan_limit; ++fd) {
+        errno = 0;
+        if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF) highest_open_fd = fd;
+    }
+    require(highest_open_fd < 63 && saved_limit.rlim_max > (rlim_t)highest_open_fd,
+            "cannot establish a bounded descriptor limit for secure-random failure case");
+    struct rlimit test_limit = saved_limit;
+    test_limit.rlim_cur = (rlim_t)highest_open_fd + 1u;
+    require(setrlimit(RLIMIT_NOFILE, &test_limit) == 0,
+            "could not lower descriptor limit for secure-random failure case");
+    std::vector<int> exhausted_fds;
+    exhausted_fds.reserve(64u);
+    bool reached_descriptor_limit = false;
+    for (;;) {
+        int fd = open("/dev/null", O_RDONLY);
+        if (fd < 0) {
+            reached_descriptor_limit = errno == EMFILE;
+            break;
+        }
+        exhausted_fds.push_back(fd);
+    }
+    makocode::ByteBuffer failed;
+    bool random_succeeded = makocode::stealth_fill_random(failed, 32u);
+    for (size_t i = 0u; i < exhausted_fds.size(); ++i) close(exhausted_fds[i]);
+    bool restored_limit = setrlimit(RLIMIT_NOFILE, &saved_limit) == 0;
+    require(reached_descriptor_limit,
+            "secure-random failure case did not reach the descriptor limit");
+    require(restored_limit,
+            "could not restore descriptor limit after secure-random failure case");
+    require(!random_succeeded && failed.size == 0u && failed.data == nullptr,
+            "secure-random failure did not release output and report failure");
 }
 
 static void interactive_password_case() {
@@ -3230,6 +3340,54 @@ static void stealth_container_lengths_case(){
                                              sizeof(pbkdf_output))&&
             memcmp(pbkdf_output,pbkdf_expected,sizeof(pbkdf_output))==0,
             id+": cached HMAC seed changed PBKDF2 output");
+    u8 long_password[80];
+    memset(long_password, 'p', sizeof(long_password));
+    const u8 long_password_expected[32] = {
+        0xD3u,0x8Au,0x93u,0x07u,0x48u,0x0Du,0x55u,0x09u,
+        0xEFu,0x05u,0xE6u,0x07u,0xDAu,0x11u,0x18u,0xFDu,
+        0xA8u,0x7Au,0x84u,0x55u,0xBFu,0x98u,0x41u,0x75u,
+        0x34u,0xFDu,0xC1u,0x4Cu,0xD0u,0x47u,0x73u,0xDDu};
+    require(MetadataTile::pbkdf2_hmac_sha256(long_password,sizeof(long_password),
+                                             pbkdf_salt,sizeof(pbkdf_salt),1u,
+                                             pbkdf_output,sizeof(pbkdf_output)) &&
+                memcmp(pbkdf_output,long_password_expected,sizeof(pbkdf_output))==0,
+            id+": long-password HMAC key normalization changed PBKDF2 output");
+    u8 long_hmac_key[80];
+    memset(long_hmac_key, 'p', sizeof(long_hmac_key));
+    const u8 long_hmac_expected[32] = {
+        0xA4u,0x49u,0xC2u,0xA9u,0x9Eu,0x51u,0xCFu,0x56u,
+        0xD1u,0x34u,0x0Bu,0xE1u,0xEBu,0x3Eu,0x36u,0x31u,
+        0xF2u,0x63u,0x86u,0x6Bu,0xC8u,0xF9u,0xACu,0xC3u,
+        0xB3u,0xEBu,0x5Bu,0x11u,0xEFu,0xDBu,0xBFu,0x4Eu};
+    u8 long_hmac_output[32] = {};
+    require(MetadataTile::hmac_sha256(long_hmac_key, sizeof(long_hmac_key),
+                                      pbkdf_salt, sizeof(pbkdf_salt), long_hmac_output) &&
+                memcmp(long_hmac_output, long_hmac_expected,
+                       sizeof(long_hmac_output)) == 0,
+            id + ": long HMAC key normalization changed its digest");
+    memset(pbkdf_output, 0xA5, sizeof(pbkdf_output));
+    minify_allocation_count = 0ul;
+    minify_allocation_failure_size = 0ul;
+    minify_allocation_failure_at = 1ul;
+    bool allocation_failure_derived = MetadataTile::pbkdf2_hmac_sha256(
+        (const u8*)"password", 8u, pbkdf_salt, sizeof(pbkdf_salt), 1u,
+        pbkdf_output, sizeof(pbkdf_output));
+    unsigned long failed_salt_allocation_size = minify_allocation_failure_size;
+    unsigned long salt_allocation_count = minify_allocation_count;
+    minify_allocation_failure_at = 0ul;
+    require(!allocation_failure_derived && salt_allocation_count == 1ul &&
+                failed_salt_allocation_size != 0ul &&
+                std::all_of(std::begin(pbkdf_output), std::end(pbkdf_output),
+                            [](u8 byte) { return byte == 0xA5u; }),
+            id + ": PBKDF2 did not propagate salt-buffer allocation failure");
+    memset(pbkdf_output, 0x5Au, sizeof(pbkdf_output));
+    bool zero_iteration_derived = MetadataTile::pbkdf2_hmac_sha256(
+        (const u8*)"password", 8u, pbkdf_salt, sizeof(pbkdf_salt), 0u,
+        pbkdf_output, sizeof(pbkdf_output));
+    require(!zero_iteration_derived &&
+                std::all_of(std::begin(pbkdf_output), std::end(pbkdf_output),
+                            [](u8 byte) { return byte == 0x5Au; }),
+            id + ": PBKDF2 accepted a zero iteration count or changed output");
     const char* visible_password="visible length password";
     const char* hidden_password="hidden length password";
     const char* visible_text="visible archive bytes";
@@ -3883,6 +4041,16 @@ if(!text_matches(MINIFY_DIRECTIVE_VALUE,"preprocessor directive kept"))return 4;
 static void rs_erasures_case(){
     require(makocode::gf_div(0u, 3u) == 0u,
             "GF division did not preserve a zero numerator");
+    u8 singular_codeword[1] = {0u};
+    const u8 nonzero_evaluator[1] = {1u};
+    const u8 zero_derivative[1] = {0u};
+    const u16 singular_position[1] = {0u};
+    require(!makocode::rs_correct_errors(singular_codeword, 0u,
+                                         nonzero_evaluator, 1u,
+                                         zero_derivative, 1u,
+                                         singular_position, 1u) &&
+                singular_codeword[0] == 0u,
+            "RS correction accepted a zero locator derivative");
     const u16 data_symbols=32,parity_symbols=12,codeword_length=data_symbols+parity_symbols;u8 generator[makocode::RS_POLY_CAPACITY];u16 generator_length=0;
     require(makocode::rs_build_generator(parity_symbols,generator,generator_length)&&generator_length==parity_symbols+1,"RS generator setup failed");
     std::array<u8,makocode::RS_FIELD_SIZE> original{};for(u16 i=0;i<data_symbols;++i)original[i]=static_cast<u8>((i*37u+11u)&255u);
@@ -3922,6 +4090,18 @@ static void rs_erasures_case(){
                                       single_erasures, 3u) && corrected == 3u &&
                 memcmp(single_damaged, single_original, sizeof(single_original)) == 0,
             "single-symbol RS erasure recovery did not restore the codeword");
+    u8 single_data_only_damaged[9];
+    memcpy(single_data_only_damaged, single_original, sizeof(single_original));
+    u16 single_parity_erasures[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+    for (u16 i = 0u; i < single_parity_symbols; ++i) {
+        single_data_only_damaged[single_parity_erasures[i]] ^= (u8)(0x61u + i);
+    }
+    require(makocode::rs_decode_block(single_data_only_damaged, single_data_symbols,
+                                      single_parity_symbols, &corrected,
+                                      single_parity_erasures, 8u) && corrected == 8u &&
+                memcmp(single_data_only_damaged, single_original,
+                       sizeof(single_original)) == 0,
+            "single-symbol RS recovery did not use the observed data symbol");
     const u16 ld=26,lp=229,le=69,unknown=80;std::array<u8,makocode::RS_FIELD_SIZE> large{},large_damaged{};u8 lg[makocode::RS_POLY_CAPACITY];u16 lgl=0,erased[le];
     require(makocode::rs_build_generator(lp,lg,lgl)&&lgl,"high-parity generator failed");for(u16 i=0;i<ld;++i)large[i]=static_cast<u8>((i*91u+43u)&255u);makocode::rs_compute_parity(lg,lp,large.data(),ld,large.data()+ld);
     memcpy(large_damaged.data(),large.data(),sizeof(large));for(u16 i=0;i<le;++i){erased[i]=i;large_damaged[i]^=static_cast<u8>(0x21u+i);}std::array<u8,makocode::RS_FIELD_SIZE> pure=large_damaged;
@@ -4142,6 +4322,7 @@ static void cli_decoder_paths_case(){
             "archive extraction overwrote a symlink target");
     makocode::image::ImageBuffer border={};border.width=border.height=7;border.pixels=static_cast<unsigned char*>(std::malloc(49));require(border.pixels!=nullptr,"border fixture allocation failed");std::memset(border.pixels,255,49);border.pixels[21]=0;border.pixels[24]=0;makocode::ByteBuffer mask;
     bool border_ok=makocode::remove_border_dirt(border,200,&mask,1);require(border_ok&&mask.size==49&&border.pixels[21]==255&&mask.data[21]==255&&border.pixels[24]==0&&mask.data[24]==0,"border dirt cleanup mismatch");mask.release();makocode::image::release(border);
+    unsigned char failed_border_pixels[49];std::memset(failed_border_pixels,255,sizeof(failed_border_pixels));failed_border_pixels[21]=0;failed_border_pixels[24]=0;makocode::image::ImageBuffer failed_border={7,7,failed_border_pixels};makocode::ByteBuffer failed_mask;require(failed_mask.ensure(1u),"border failure mask fixture allocation failed");failed_mask.size=1u;failed_mask.data[0]=0xA5u;minify_allocation_count=0ul;minify_allocation_failure_size=0ul;minify_allocation_failure_at=3ul;bool failed_border_result=makocode::remove_border_dirt(failed_border,200,&failed_mask,1);unsigned long failed_border_allocation_size=minify_allocation_failure_size;minify_allocation_failure_at=0ul;require(!failed_border_result&&!failed_mask.data&&failed_mask.size==0u&&minify_allocation_count==3ul&&failed_border_allocation_size>=49ul,"border dirt allocation failure state result="+std::to_string(failed_border_result)+" data="+std::to_string((unsigned long long)(uintptr_t)failed_mask.data)+" size="+std::to_string((unsigned long long)failed_mask.size)+" allocs="+std::to_string(minify_allocation_count)+" failed_size="+std::to_string(failed_border_allocation_size));
     std::array<unsigned char,4096> source{};for(usize i=0;i<source.size();++i){usize n=i%1024;source[i]=static_cast<unsigned char>(n*73u+n/17u);}std::array<unsigned char,8192> compressed{};unsigned char properties[LZMA_PROPS_SIZE];size_t compressed_size=compressed.size(),properties_size=sizeof(properties);
     require(makocode::LzmaCompress(compressed.data(),&compressed_size,source.data(),source.size(),properties,&properties_size,0)==SZ_OK,"LZMA compression failed");std::array<unsigned char,4096> decoded{};size_t decoded_size=decoded.size();makocode::SizeT input_size=compressed_size;
     require(makocode::LzmaUncompress(decoded.data(),&decoded_size,compressed.data(),&input_size,properties,properties_size)==SZ_OK&&decoded_size==source.size()&&decoded==source,"LZMA roundtrip mismatch");
@@ -5493,6 +5674,13 @@ static void palette_symbol_codec_case(){
 
 static void metadata_palette_marker_case() {
     const std::string id = "0131_metadata_palette_markers";
+    const PaletteColor valid_palette[2] = {
+        {0u, 0u, 0u}, {255u, 255u, 255u}};
+    double invalid_marker_margin = 1.0;
+    require(!MetadataTile::palette_marker_bit(nullptr, valid_palette, 2u,
+                                              false, &invalid_marker_margin) &&
+                invalid_marker_margin == 0.0,
+            id + ": null marker RGB was not rejected safely");
     const PaletteColor low_gap_palette[2] = {
         {100u, 100u, 100u}, {125u, 125u, 125u}};
     const u8 low_gap_sample[3] = {100u, 100u, 100u};
@@ -5505,6 +5693,17 @@ static void metadata_palette_marker_case() {
                                               2u, true, &marker_margin) &&
                 marker_margin < 0.0,
             id + ": inverted low-contrast marker did not invert its bit and margin");
+    const PaletteColor high_gap_palette[2] = {
+        {0u, 0u, 0u}, {255u, 255u, 255u}};
+    const u8 high_gap_sample[3] = {255u, 255u, 255u};
+    require(!MetadataTile::palette_marker_bit(high_gap_sample, high_gap_palette,
+                                              2u, false, &marker_margin) &&
+                marker_margin < 0.0,
+            id + ": high-contrast marker margin did not favor the white endpoint");
+    require(MetadataTile::palette_marker_bit(high_gap_sample, high_gap_palette,
+                                             2u, true, &marker_margin) &&
+                marker_margin > 0.0,
+            id + ": inverted high-contrast marker did not invert its margin");
     const std::string payload_text = "makocode";
     struct MarkerFixture {
         const char* name;
@@ -6684,7 +6883,7 @@ static std::vector<TestCase> build_cases() {
         const std::string id = "0300_affine_confidence_clips_border_neighbors";
         fs::path work = make_work_dir(id);
         fs::path payload = work / "payload.bin";
-        fs::path pages = work / "pages";
+        fs::path pages = work / "pages", scaled = work / "scaled.ppm";
         fs::create_directories(pages);
         write_file(payload, "border sample");
         auto encoded = run_cli(work, encode_file_args(
@@ -6725,7 +6924,7 @@ static std::vector<TestCase> build_cases() {
         const std::string id = "0301_affine_confidence_skips_off_page_samples";
         fs::path work = make_work_dir(id);
         fs::path payload = work / "payload.bin";
-        fs::path pages = work / "pages";
+        fs::path pages = work / "pages", scaled = work / "scaled.ppm";
         fs::create_directories(pages);
         write_file(payload, "border sample");
         auto encoded = run_cli(work, encode_file_args(
@@ -8038,6 +8237,294 @@ static std::vector<TestCase> build_cases() {
         require(degrees > 13.0 && degrees < 17.0,
                 "0351_square_dimensions_recover_rotation: square bounding geometry did not recover rotation: " +
                     std::to_string(degrees));
+    }});
+    cases.push_back({"0401_affine_rotation_handles_quarter_turn","Affine refinement recovers a quarter turn when the trace is zero",[](const fs::path&){
+        double centers_x[100] = {};
+        double centers_y[100] = {};
+        const double q = 0.1 * tan(5.0 * (3.14159265358979323846 / 180.0));
+        for (u32 row = 0u; row < 10u; ++row) {
+            for (u32 col = 0u; col < 10u; ++col) {
+                usize index = (usize)row * 10u + col;
+                double logical_x = fiducial_lattice_center(col, 10u, 100u, 8.0);
+                double logical_y = fiducial_lattice_center(row, 10u, 100u, 8.0);
+                centers_x[index] = q * logical_x + 0.1 * logical_y + 5.0;
+                centers_y[index] = 0.105 * logical_x - q * logical_y + 5.0;
+                if (col == 0u) centers_y[index] += 7.38;
+                if (col == 9u) centers_y[index] -= 7.38;
+            }
+        }
+        PpmParserState state;
+        double degrees = 0.0;
+        u64 rotation_width = 0u;
+        u64 rotation_height = 0u;
+        double margin = 0.0;
+        AffineTransform affine;
+        bool affine_valid = false;
+        require(auto_detect_rotation_from_fiducials(
+                    centers_x, centers_y, 10u, 10u, 100u, 100u, 8.0,
+                    100u, 100u, state, true, degrees, rotation_width,
+                    rotation_height, margin, &affine, &affine_valid, nullptr),
+                "0401_affine_rotation_handles_quarter_turn: fit failed");
+        require(affine_valid && fabs(degrees - 90.0) < 0.1 &&
+                    fabs(affine.a00 + affine.a11) < 1e-9 &&
+                    affine.a10 - affine.a01 > 0.004,
+                "0401_affine_rotation_handles_quarter_turn: quarter turn was not recovered: " +
+                    std::to_string(degrees) + " affine=" + std::to_string(affine.a00) + "," +
+                    std::to_string(affine.a01) + "," + std::to_string(affine.a10) + "," +
+                    std::to_string(affine.a11) + " valid=" + std::to_string(affine_valid));
+    }});
+    cases.push_back({"0402_affine_tile_search_rejects_corrupt_payload","Affine metadata search rejects a tile whose payload symbols are corrupted",[](const fs::path&){
+        const std::string id = "0402_affine_tile_search_rejects_corrupt_payload";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "metadata search payload");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette", "White Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        PpmImage page = read_ppm(page_paths.front());
+        MetadataTile::AffineParams exact_grid = {};
+        exact_grid.center_x = exact_grid.center_y = ((double)page.width - 1.0) * 0.5;
+        exact_grid.pitch_pixels = exact_grid.pitch_x_pixels = exact_grid.pitch_y_pixels = 1.0;
+        MetadataTile::Values tile;
+        makocode::ByteBuffer tile_palette;
+        require(MetadataTile::decode_tile_affine(
+                    reinterpret_cast<const u8*>(page.pixels.data()), page.width, page.height,
+                    page.height, exact_grid, tile, tile_palette),
+                id + ": could not decode uncorrupted fixture tile");
+        const unsigned tile_x = (page.width - MetadataTile::TILE_SIDE) / 2u;
+        const unsigned tile_y = (page.height - MetadataTile::TILE_SIDE) / 2u;
+        const unsigned payload_begin = tile.metadata_length_prefix_bits;
+        const unsigned payload_end = payload_begin + tile.metadata_symbol_count;
+        require(payload_end <= tile.metadata_square_side * tile.metadata_square_side,
+                id + ": encoded payload exceeds metadata square");
+        for (unsigned cell = payload_begin; cell < payload_end; ++cell) {
+            unsigned x = tile_x + tile.metadata_square_x0 + cell % tile.metadata_square_side;
+            unsigned y = tile_y + tile.metadata_square_y0 + cell / tile.metadata_square_side;
+            usize pixel = ((usize)y * page.width + x) * 3u;
+            unsigned char value = static_cast<unsigned char>(page.pixels[pixel]) < 128u ? 255u : 0u;
+            page.pixels[pixel] = page.pixels[pixel + 1u] = page.pixels[pixel + 2u] = static_cast<char>(value);
+        }
+        MetadataTile::Values rejected_values;
+        makocode::ByteBuffer rejected_palette;
+        MetadataTile::AffineParams found_affine = {};
+        require(!MetadataTile::search_decode_tile_affine(
+                    reinterpret_cast<const u8*>(page.pixels.data()), page.width, page.height,
+                    page.height, 5.0, 80u, 80u, rejected_values, rejected_palette,
+                    &found_affine, false, true, ((double)page.height - 1.0) * 0.5),
+                id + ": affine search accepted a tile with every payload symbol corrupted");
+    }});
+    cases.push_back({"0403_scaled_module_sampling_averages_pixels","Scaled affine module sampling averages pixels across the cell footprint",[](const fs::path&){
+        const u32 width = 5u, height = 5u;
+        std::vector<u8> pixels((usize)width * height * 3u, 0u);
+        for (u32 y = 0u; y < height; ++y) {
+            for (u32 x = 0u; x < width; ++x) {
+                u8 value = x == 1u ? 100u : 0u;
+                usize index = ((usize)y * width + x) * 3u;
+                pixels[index] = pixels[index + 1u] = pixels[index + 2u] = value;
+            }
+        }
+        u8 sampled[3] = {};
+        MetadataTile::sample_affine_module_rgb(
+            pixels.data(), width, height, 2.0, 2.0, 2.0, 2.0, 1.0, 0.0, true, sampled);
+        require(sampled[0] == 33u && sampled[1] == 33u && sampled[2] == 33u,
+                "0403_scaled_module_sampling_averages_pixels: expected footprint average 33");
+    }});
+    cases.push_back({"0404_scaled_module_sampling_uses_nearest_pixel","Rotated scaled sampling falls back when no pixel center is in the cell",[](const fs::path&){
+        const u32 width = 5u, height = 5u;
+        std::vector<u8> pixels((usize)width * height * 3u, 0u);
+        usize nearest = ((usize)3u * width + 3u) * 3u;
+        pixels[nearest] = 91u;
+        pixels[nearest + 1u] = 42u;
+        pixels[nearest + 2u] = 17u;
+        u8 sampled[3] = {};
+        const double diagonal = 0.7071067811865476;
+        MetadataTile::sample_affine_module_rgb(
+            pixels.data(), width, height, 2.5, 2.5, 1.25, 1.25,
+            diagonal, diagonal, true, sampled);
+        require(sampled[0] == 91u && sampled[1] == 42u && sampled[2] == 17u,
+                "0404_scaled_module_sampling_uses_nearest_pixel: wrong fallback pixel");
+    }});
+    cases.push_back({"0405_affine_footer_estimate_rounds_and_bounds","Affine footer inference rounds in eight-row increments and rejects page-height overflow",[](const fs::path&){
+        MetadataTile::Values values;
+        MetadataTile::AffineParams affine = {};
+        values.page_height_pixels = 100u;
+        affine.pitch_y_pixels = 2.0;
+        affine.center_y = 84.0;
+        require(MetadataTile::infer_footer_rows_from_affine(values, affine, 200u, 180u) == 8u,
+                "0405_affine_footer_estimate_rounds_and_bounds: 5.5 rows should round to 8");
+        values.page_height_pixels = 96u;
+        affine.pitch_y_pixels = 1.0;
+        affine.center_y = 42.0;
+        require(MetadataTile::infer_footer_rows_from_affine(values, affine, 200u, 180u) == 0u,
+                "0405_affine_footer_estimate_rounds_and_bounds: rounded page-height overflow should be rejected");
+    }});
+    cases.push_back({"0406_metadata_symbol_whitening_tile_bits","Non-power-of-two metadata whitening produces canonical tile bits",[](const fs::path&){
+        const std::string id = "0406_metadata_symbol_whitening_tile_bits";
+        fs::path work = make_work_dir(id), payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "whitening fixture");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette",
+             "White Cyan Magenta Yellow Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        PpmImage image = read_ppm(page_paths.front());
+        MetadataTile::AffineParams exact_grid = {};
+        exact_grid.center_x = exact_grid.center_y = ((double)image.width - 1.0) * 0.5;
+        exact_grid.pitch_pixels = exact_grid.pitch_x_pixels = exact_grid.pitch_y_pixels = 1.0;
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette_text, tile_bits;
+        require(MetadataTile::decode_tile_affine(
+                    reinterpret_cast<const u8*>(image.pixels.data()), image.width, image.height,
+                    image.height, exact_grid, values, palette_text),
+                id + ": could not decode encoded fixture");
+        require(values.palette_count == 5u &&
+                    MetadataTile::build_tile_bits(values, tile_bits),
+                id + ": could not rebuild five-color metadata tile");
+        u64 hash = 1469598103934665603ull;
+        for (usize i = 0u; i < tile_bits.size; ++i) {
+            hash ^= tile_bits.data[i];
+            hash *= 1099511628211ull;
+        }
+        require(hash == 17017358203276086619ull,
+                id + ": canonical tile hash was " + std::to_string(hash));
+    }});
+    cases.push_back({"0407_no_ecc_metadata_codeword_copy","No-ECC metadata is copied unchanged into the tile codeword",[](const fs::path&){
+        const std::string id = "0407_no_ecc_metadata_codeword_copy";
+        fs::path work = make_work_dir(id), payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "no ECC codeword fixture");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette", "White Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        PpmImage image = read_ppm(page_paths.front());
+        MetadataTile::AffineParams exact_grid = {};
+        exact_grid.center_x = exact_grid.center_y = ((double)image.width - 1.0) * 0.5;
+        exact_grid.pitch_pixels = exact_grid.pitch_x_pixels = exact_grid.pitch_y_pixels = 1.0;
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette_text, tile_bits;
+        require(MetadataTile::decode_tile_affine(
+                    reinterpret_cast<const u8*>(image.pixels.data()), image.width, image.height,
+                    image.height, exact_grid, values, palette_text),
+                id + ": could not decode encoded fixture");
+        values.metadata_bit_count = 0u;
+        values.metadata_ecc_bytes = 0u;
+        values.ecc_parity = 0u;
+        values.ecc_block_data = 0u;
+        require(MetadataTile::build_tile_bits(values, tile_bits),
+                id + ": could not build the no-ECC codeword path");
+        u64 hash = 1469598103934665603ull;
+        for (usize i = 0u; i < tile_bits.size; ++i) {
+            hash ^= tile_bits.data[i];
+            hash *= 1099511628211ull;
+        }
+        require(hash == 7187798869216092059ull,
+                id + ": no-ECC tile hash was " + std::to_string(hash));
+    }});
+    cases.push_back({"0408_metadata_parity_honors_minimum","Metadata parity respects its minimum parity setting",[](const fs::path&){
+        const std::string id = "0408_metadata_parity_honors_minimum";
+        fs::path work = make_work_dir(id), payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "metadata parity floor fixture");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette", "White Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        PpmImage image = read_ppm(page_paths.front());
+        MetadataTile::AffineParams exact_grid = {};
+        exact_grid.center_x = exact_grid.center_y = ((double)image.width - 1.0) * 0.5;
+        exact_grid.pitch_pixels = exact_grid.pitch_x_pixels = exact_grid.pitch_y_pixels = 1.0;
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette_text, tile_bits;
+        require(MetadataTile::decode_tile_affine(
+                    reinterpret_cast<const u8*>(image.pixels.data()), image.width, image.height,
+                    image.height, exact_grid, values, palette_text),
+                id + ": could not decode encoded fixture");
+        values.metadata_bit_count = 0u;
+        values.metadata_ecc_bytes = 0u;
+        values.ecc_parity = 1u;
+        values.ecc_block_data = 100u;
+        values.metadata_ecc_minimum_parity_bytes = 8u;
+        require(MetadataTile::build_tile_bits(values, tile_bits),
+                id + ": could not rebuild tile with minimum ECC parity");
+        u64 hash = 1469598103934665603ull;
+        for (usize i = 0u; i < tile_bits.size; ++i) {
+            hash ^= tile_bits.data[i];
+            hash *= 1099511628211ull;
+        }
+        require(hash == 813664374995389514ull,
+                id + ": tile hash was " + std::to_string(hash));
+    }});
+    cases.push_back({"0409_salted_rank_map_rejects_center_only_bootstrap","Salted rank maps reject rasters with no safe bootstrap destination",[](const fs::path&){
+        MetadataTile::Values values;
+        values.palette_count = 5u;
+        values.page_index = 1u;
+        values.page_width_pixels = 8u;
+        values.page_height_pixels = 56u;
+        MetadataTile::Placement placement;
+        placement.valid = true;
+        u8 salt[makocode::ENCRYPTION_SALT_BYTES] = {};
+        makocode::ByteBuffer ranks;
+        u64 payload_pixel_count = 0u;
+        require(!MetadataTile::build_payload_rank_map(
+                    8u, 56u, placement, values, 0, 0u, ranks,
+                    payload_pixel_count, false,
+                    makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED,
+                    0, true, 0, salt),
+                "0409_salted_rank_map_rejects_center_only_bootstrap: accepted a centered raster with no safe bootstrap group");
+    }});
+    cases.push_back({"0410_salted_rank_map_keeps_bootstrap_out_of_center","Salted rank placement keeps bootstrap groups outside the center window",[](const fs::path&){
+        MetadataTile::Values values;
+        values.palette_count = 5u;
+        values.page_index = 1u;
+        values.page_width_pixels = 64u;
+        values.page_height_pixels = 0u;
+        MetadataTile::Placement placement;
+        placement.valid = true;
+        u8 salt[makocode::ENCRYPTION_SALT_BYTES] = {};
+        makocode::ByteBuffer ranks;
+        u64 payload_pixel_count = 0u;
+        require(MetadataTile::build_payload_rank_map(
+                    64u, 64u, placement, values, 0, 0u, ranks,
+                    payload_pixel_count, false,
+                    makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED,
+                    0, true, 0, salt),
+                "0410_salted_rank_map_keeps_bootstrap_out_of_center: rank map failed");
+        const u64* rank_values = (const u64*)ranks.data;
+        u64 center_x0 = 64u / 2u - MetadataTile::TILE_SIDE / 2u;
+        u64 center_y0 = 64u / 2u - MetadataTile::TILE_SIDE / 2u;
+        u64 bootstrap_rank_count =
+            (u64)makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS * 8u;
+        for (u64 y = center_y0; y < center_y0 + MetadataTile::TILE_SIDE; ++y) {
+            for (u64 x = center_x0; x < center_x0 + MetadataTile::TILE_SIDE; ++x) {
+                u64 rank = rank_values[y * 64u + x];
+                require(rank == U64_MAX_VALUE || rank >= bootstrap_rank_count,
+                        "0410_salted_rank_map_keeps_bootstrap_out_of_center: found bootstrap rank in center window");
+            }
+        }
+    }});
+    cases.push_back({"0411_metadata_decoder_rejects_codeword_size_mismatch","Metadata decoder rejects a bit count inconsistent with its codeword buffer",[](const fs::path&){
+        makocode::ByteBuffer codeword;
+        require(codeword.ensure(1u),
+                "0411_metadata_decoder_rejects_codeword_size_mismatch: allocation failed");
+        codeword.size = 1u;
+        codeword.data[0] = 0u;
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette_text;
+        require(!MetadataTile::decode_metadata_codeword(
+                    codeword, 16u, 0u, values, palette_text, 0, 0u),
+                "0411_metadata_decoder_rejects_codeword_size_mismatch: accepted mismatched codeword length");
     }});
     cases.push_back({"0331_vertical_scale_uses_average_span_after_pitch_allocation_failure","Vertical scale falls back to average fiducial span when pitch storage cannot be allocated",[](const fs::path&){
         double centers_x[16] = {};
@@ -9550,6 +10037,114 @@ static std::vector<TestCase> build_cases() {
         require(!lzma_decompress(invalid_stream, 8u, output, 1u, false,
                                  nullptr, false),
                 "0393_lzma_rejects_invalid_stream: accepted a malformed stream");
+        usize consumed_bytes = 99u;
+        require(!lzma_decompress(nullptr, 8u, output, 1u, false,
+                                 &consumed_bytes, false),
+                "0393_lzma_rejects_invalid_stream: accepted a null nonempty stream");
+        require(output.size == 0u && consumed_bytes == 0u,
+                "0393_lzma_rejects_invalid_stream: retained output for a null stream");
+    }});
+    cases.push_back({"0413_lzma_rejects_truncated_size_header","LZMA decoding rejects a truncated size header",[](const fs::path&){
+        const u8 truncated_header[] = {0u};
+        makocode::ByteBuffer output;
+        usize consumed_bytes = 99u;
+        require(!lzma_decompress(truncated_header, 8u, output,
+                                 MetadataTile::LZMA_SIZE_FROM_HEADER, false,
+                                 &consumed_bytes, false),
+                "0413_lzma_rejects_truncated_size_header: accepted a truncated size header");
+        require(output.size == 0u && consumed_bytes == 0u,
+                "0413_lzma_rejects_truncated_size_header: returned output for an incomplete header");
+    }});
+    cases.push_back({"0414_lzma_rejects_fractional_stream_bits","LZMA decoding rejects streams with a partial trailing byte",[](const fs::path&){
+        const std::string payload = "byte-aligned LZMA fixture";
+        makocode::ByteBuffer compressed, output;
+        require(lzma_compress(reinterpret_cast<const u8*>(payload.data()),
+                              payload.size(), compressed, true),
+                "0414_lzma_rejects_fractional_stream_bits: compression failed");
+        require(lzma_decompress(compressed.data, compressed.size * 8u,
+                                output, MetadataTile::LZMA_SIZE_FROM_HEADER,
+                                false, nullptr, false),
+                "0414_lzma_rejects_fractional_stream_bits: valid stream failed to decode");
+        require(output.size == payload.size() &&
+                    memcmp(output.data, payload.data(), payload.size()) == 0,
+                "0414_lzma_rejects_fractional_stream_bits: valid decode returned the wrong payload");
+        require(!lzma_decompress(compressed.data, compressed.size * 8u + 1u,
+                                 output, MetadataTile::LZMA_SIZE_FROM_HEADER,
+                                 false, nullptr, false),
+                "0414_lzma_rejects_fractional_stream_bits: accepted a partial trailing byte");
+    }});
+    cases.push_back({"0415_lzma_accepts_empty_stream","LZMA decoding accepts an empty byte-aligned stream",[](const fs::path&){
+        const u8 empty_stream_marker = 0u;
+        makocode::ByteBuffer output;
+        require(output.ensure(1u), "0415_lzma_accepts_empty_stream: output setup failed");
+        output.data[0] = 42u;
+        output.size = 1u;
+        usize consumed_bytes = 99u;
+        require(lzma_decompress(&empty_stream_marker, 0u, output,
+                                MetadataTile::LZMA_SIZE_FROM_HEADER, false,
+                                &consumed_bytes, false),
+                "0415_lzma_accepts_empty_stream: rejected an empty stream");
+        require(output.size == 0u && consumed_bytes == 0u,
+                "0415_lzma_accepts_empty_stream: returned stale output or consumption");
+    }});
+    cases.push_back({"0416_lzma_compress_propagates_allocator_failure","LZMA compression reports internal allocator failure",[](const fs::path&){
+        const u8 source[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+        makocode::ByteBuffer output;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool compressed = makocode::lzma_compress(source, sizeof(source), output, true);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        require(failed_size > 0ul,
+                "0416_lzma_compress_propagates_allocator_failure: allocator failpoint was not reached");
+        require(!compressed,
+                "0416_lzma_compress_propagates_allocator_failure: accepted failed internal allocation");
+    }});
+    cases.push_back({"0417_lzma_compress_propagates_output_allocation_failure","LZMA compression stops when its output buffer cannot be allocated",[](const fs::path&){
+        const u8 source[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+        makocode::ByteBuffer output;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool compressed = makocode::lzma_compress(source, sizeof(source), output, true);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        require(failed_size > 0ul,
+                "0417_lzma_compress_propagates_output_allocation_failure: output failpoint was not reached");
+        require(!compressed && output.data == 0 && output.size == 0u && output.capacity == 0u,
+                "0417_lzma_compress_propagates_output_allocation_failure: accepted failed output allocation");
+    }});
+    cases.push_back({"0418_lzma_compress_rejects_null_nonempty_input","LZMA compression rejects a null nonempty input",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(output.ensure(1u), "0418_lzma_compress_rejects_null_nonempty_input: output setup failed");
+        output.data[0] = 42u;
+        output.size = 1u;
+        require(!makocode::lzma_compress(nullptr, 1u, output, true),
+                "0418_lzma_compress_rejects_null_nonempty_input: accepted a null nonempty input");
+        require(output.data == 0 && output.size == 0u && output.capacity == 0u,
+                "0418_lzma_compress_rejects_null_nonempty_input: retained stale output");
+    }});
+    cases.push_back({"0419_stealth_encrypt_propagates_output_allocation_failure","Stealth encryption reports output allocation failure",[](const fs::path&){
+        const u8 plaintext[] = {1u, 2u, 3u, 4u};
+        u8 key[32] = {};
+        u8 nonce_seed[12] = {};
+        makocode::ByteBuffer output;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool encrypted = makocode::stealth_encrypt_blob(
+            plaintext, sizeof(plaintext), key, nonce_seed, nullptr, 0u,
+            "test", output);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        require(failed_size > 0ul,
+                "0419_stealth_encrypt_propagates_output_allocation_failure: output failpoint was not reached");
+        require(!encrypted && output.size == 0u,
+                "0419_stealth_encrypt_propagates_output_allocation_failure: accepted failed output allocation");
     }});
     cases.push_back({"0394_palette_symbol_whitening_boundaries","Palette symbol whitening enforces counter and rejection boundaries",[](const fs::path&){
         const std::string id = "0394_palette_symbol_whitening_boundaries";
@@ -11684,6 +12279,10 @@ static std::vector<TestCase> build_cases() {
         require(!makocode::palette_symbol_decode_page_salt(profile,legacy_header_code,
                     erasures,1u,2u,decoded,0),
                 "0136: legacy stream bootstrap was mistaken for a salt");
+        makocode::PaletteSymbolPasswordContext invalid_password;
+        require(!invalid_password.derive(0,1u) && !invalid_password.available() &&
+                    invalid_password.shuffle_key() == 0,
+                "0136: invalid password derivation left a usable key");
         makocode::PaletteSymbolPasswordContext locator_a,locator_b,salted_a,salted_b,salted_other_password;
         require(locator_a.derive("password one",12u)&&locator_b.derive("password two",12u)&&salted_a.derive_salted(locator_a,salt_a)&&salted_b.derive_salted(locator_a,salt_b)&&salted_other_password.derive_salted(locator_b,salt_a),"0136: password shuffle key derivation failed");
         auto build_map=[&](u64 page_index,const makocode::PaletteSymbolPasswordContext& locator,const makocode::PaletteSymbolPasswordContext& salted,const u8* salt,makocode::ByteBuffer& ranks,u64& pixel_count){
@@ -12039,6 +12638,18 @@ int main(int argc, char** argv) {
                        test.id == "0236_build_frame_rejects_writer_allocation_failure" ||
                        test.id == "0237_page_filename_rejects_suffix_allocation_failure" ||
                        test.id == "0240_bits_per_page_rejects_fiducial_mask_allocation_failure" ||
+                       test.id == "0061_cli_decoder_paths" ||
+                       test.id == "0129_stealth_container_lengths" ||
+                       test.id == "0136_chacha20_poly1305_vectors" ||
+                       test.id == "0137_secure_random_padding" ||
+                       test.id == "0416_lzma_compress_propagates_allocator_failure" ||
+                       test.id == "0417_lzma_compress_propagates_output_allocation_failure" ||
+                       test.id == "0419_stealth_encrypt_propagates_output_allocation_failure" ||
+                       test.id == "0402_affine_tile_search_rejects_corrupt_payload" ||
+                       test.id == "0300_decode_page_dimension_overrides" ||
+                       test.id == "0319_uniform_region_excludes_metadata_header" ||
+                       test.id == "0114_decode_blob_erasures" ||
+                       test.id == "0129_palette_symbol_codec" ||
                        test.id == "0160_directory_creation_race") {
                 isolated_cases.push_back(&test);
             } else {

@@ -6779,12 +6779,8 @@ static bool chacha20_poly1305_decrypt(const u8* key,
             return false;
         }
         plaintext.size = ciphertext_length;
-        if (!chacha20_xor(key, nonce, 1u, ciphertext, plaintext.data,
-                          ciphertext_length)) {
-            plaintext.release();
-            memset(initial_block, 0, sizeof(initial_block));
-            return false;
-        }
+        chacha20_xor(key, nonce, 1u, ciphertext, plaintext.data,
+                     ciphertext_length);
     }
     for (u32 i = 0u; i < 64u; ++i) {
         initial_block[i] = 0u;
@@ -6878,9 +6874,6 @@ bool lzma_compress(const u8* input,
     if (!input && length > 0u) {
         return false;
     }
-    if (length > (usize)SIZE_MAX) {
-        return false;
-    }
     const u8 zero = 0u;
     const u8* source = (length > 0u) ? input : &zero;
     usize header = include_uncompressed_size ? (usize)8u : 0u;
@@ -6900,9 +6893,6 @@ bool lzma_compress(const u8* input,
     if (dictionary_size > (1u << 27u)) dictionary_size = 1u << 27u;
     while (true) {
         usize avail_usize = output.capacity - header;
-        if (avail_usize > (usize)SIZE_MAX) {
-            return false;
-        }
         size_t available = (size_t)avail_usize;
         size_t dest_len = available;
         size_t src_len = (size_t)length;
@@ -6915,9 +6905,6 @@ bool lzma_compress(const u8* input,
                                   &props_size,
                                   dictionary_size);
         if (status == SZ_OK) {
-            if (props_size != (size_t)LZMA_PROPS_SIZE) {
-                return false;
-            }
             u32 encoded_dictionary_size = (u32)props[1] |
                                           ((u32)props[2] << 8u) |
                                           ((u32)props[3] << 16u) |
@@ -6939,9 +6926,7 @@ bool lzma_compress(const u8* input,
             return false;
         }
         usize new_capacity = output.capacity * 2u;
-        if (!output.reserve(new_capacity)) {
-            return false;
-        }
+        output.reserve(new_capacity);
     }
 }
 
@@ -6974,9 +6959,6 @@ bool lzma_decompress(const u8* input,
     u64 original = external_size
                        ? external_uncompressed_size
                        : read_le_u64(input + properties_bytes);
-    if (original > (u64)USIZE_MAX_VALUE) {
-        return false;
-    }
     usize output_size = (usize)original;
     usize required = output_size ? output_size : 1u;
     if (!output.ensure(required)) {
@@ -7159,13 +7141,9 @@ bool PaletteSymbolPasswordContext::derive_salted(
     u8 input[sizeof(domain) - 1u + ENCRYPTION_SALT_BYTES];
     memcpy(input, domain, sizeof(domain) - 1u);
     memcpy(input + sizeof(domain) - 1u, salt, ENCRYPTION_SALT_BYTES);
-    bool derived = hmac_sha256(locator_context.key_, sizeof(locator_context.key_),
-                               input, sizeof(input), key_);
+    hmac_sha256(locator_context.key_, sizeof(locator_context.key_),
+                input, sizeof(input), key_);
     memset(input, 0, sizeof(input));
-    if (!derived) {
-        memset(key_, 0, sizeof(key_));
-        return false;
-    }
     available_ = true;
     return true;
 }
@@ -7205,19 +7183,15 @@ bool palette_symbol_selector_mask(u64 seed,
     memcpy(derivation_input, derivation_domain, derivation_domain_length);
     write_le_u64(derivation_input + derivation_domain_length, block_index);
     write_le_u64(seed_bytes, seed);
-    if (!(password_shuffle_key
-              ? hmac_sha256(password_shuffle_key, 32u, derivation_input,
-                            derivation_domain_length + 8u, key)
-              : hmac_sha256(seed_bytes, sizeof(seed_bytes), derivation_input,
-                            derivation_domain_length + 8u, key)) ||
-        !chacha20_xor(key, nonce, 1u, zero_stream, random_stream,
-                      sizeof(random_stream))) {
-        memset(seed_bytes, 0, sizeof(seed_bytes));
-        memset(derivation_input, 0, sizeof(derivation_input));
-        memset(key, 0, sizeof(key));
-        memset(random_stream, 0, sizeof(random_stream));
-        return false;
+    if (password_shuffle_key) {
+        hmac_sha256(password_shuffle_key, 32u, derivation_input,
+                    derivation_domain_length + 8u, key);
+    } else {
+        hmac_sha256(seed_bytes, sizeof(seed_bytes), derivation_input,
+                    derivation_domain_length + 8u, key);
     }
+    chacha20_xor(key, nonce, 1u, zero_stream, random_stream,
+                 sizeof(random_stream));
     usize random_offset = 0u;
     u32 chacha_counter = 17u;
     for (u32 i = 0u; i < selected_count; ++i) {
@@ -7225,32 +7199,15 @@ bool palette_symbol_selector_mask(u64 seed,
         u64 bound = remaining;
         u64 threshold = (0u - bound) % bound;
         if (random_offset + 8u > sizeof(random_stream)) {
-            if (!chacha20_xor(key, nonce, chacha_counter, zero_stream,
-                              random_stream, sizeof(random_stream))) {
-                memset(seed_bytes, 0, sizeof(seed_bytes));
-                memset(derivation_input, 0, sizeof(derivation_input));
-                memset(key, 0, sizeof(key));
-                memset(random_stream, 0, sizeof(random_stream));
-                return false;
-            }
+            chacha20_xor(key, nonce, chacha_counter, zero_stream,
+                         random_stream, sizeof(random_stream));
             chacha_counter += (u32)(sizeof(random_stream) / 64u);
             random_offset = 0u;
         }
         u64 random_value = read_le_u64(random_stream + random_offset);
         random_offset += 8u;
-        while (random_value < threshold) {
-            if (random_offset + 8u > sizeof(random_stream)) {
-                if (!chacha20_xor(key, nonce, chacha_counter, zero_stream,
-                                  random_stream, sizeof(random_stream))) {
-                    memset(seed_bytes, 0, sizeof(seed_bytes));
-                    memset(derivation_input, 0, sizeof(derivation_input));
-                    memset(key, 0, sizeof(key));
-                    memset(random_stream, 0, sizeof(random_stream));
-                    return false;
-                }
-                chacha_counter += (u32)(sizeof(random_stream) / 64u);
-                random_offset = 0u;
-            }
+        while (random_value < threshold &&
+               random_offset + 8u <= sizeof(random_stream)) {
             random_value = read_le_u64(random_stream + random_offset);
             random_offset += 8u;
         }
@@ -7278,14 +7235,10 @@ static bool palette_symbol_password_mask_from_key(const PaletteSymbolProfile& pr
     u8 nonce[12] = {};
     static const u8 key_domain[] = "MakoCode v0 symbol mask key";
     static const u8 stream_domain[] = "MakoCode v0 symbol mask stream";
-    if (!hmac_sha256(base_key, 32u, key_domain, sizeof(key_domain) - 1u,
-                     stream_key) ||
-        !hmac_sha256(stream_key, sizeof(stream_key), stream_domain,
-                     sizeof(stream_domain) - 1u, nonce_digest)) {
-        memset(stream_key, 0, sizeof(stream_key));
-        memset(nonce_digest, 0, sizeof(nonce_digest));
-        return false;
-    }
+    hmac_sha256(base_key, 32u, key_domain, sizeof(key_domain) - 1u,
+                stream_key);
+    hmac_sha256(stream_key, sizeof(stream_key), stream_domain,
+                sizeof(stream_domain) - 1u, nonce_digest);
     memcpy(nonce, nonce_digest, sizeof(nonce));
     bool power_of_two_order = (profile.field_order & (profile.field_order - 1u)) == 0u;
     usize bytes_per_symbol = power_of_two_order ? 4u : 16u;
@@ -7729,9 +7682,9 @@ bool palette_symbol_decode_stream(const PaletteSymbolProfile& profile,
             is_masked = recover_masked;
         }
     } else {
-        if (!palette_symbol_copy_range(encoded_symbols, 0u,
-                                       PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS,
-                                       raw_header_code)) return false;
+        palette_symbol_copy_range(encoded_symbols, 0u,
+                                  PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS,
+                                  raw_header_code);
         if (active_password_context && active_password_context->available() &&
             palette_symbol_copy_range(raw_header_code, 0u,
                                       PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS, header_code) &&
@@ -8688,10 +8641,6 @@ static bool rs_decode_block(u8* block,
             if (erasure_seen[position]) continue;
             ++observed_symbols;
             u8 coefficient = position == 0u ? 1u : cached_generator[position];
-            if (!coefficient) {
-                if (block[position] == 0u) ++zero_coefficient_matches;
-                continue;
-            }
             u8 candidate_data = position == 0u
                                     ? block[position]
                                     : gf_div(block[position], coefficient);
@@ -8856,11 +8805,6 @@ static bool rs_decode_block(u8* block,
                                      parity_symbols,
                                      syndromes,
                                      all_zero);
-                if (all_zero) {
-                    memcpy(block, corrected_block, codeword_length);
-                    if (corrected_errors) *corrected_errors = erasure_count;
-                    return true;
-                }
             }
         }
         return false;
@@ -8869,20 +8813,15 @@ static bool rs_decode_block(u8* block,
     u16 evaluator_size = rs_compute_error_evaluator(locator, locator_size, syndromes, parity_symbols, evaluator);
     u8 locator_derivative[RS_POLY_CAPACITY];
     u16 derivative_size = rs_compute_locator_derivative(locator, locator_size, locator_derivative);
-    if (!rs_correct_errors(block,
-                           exponent_offset,
-                           evaluator,
-                           evaluator_size,
-                           locator_derivative,
-                           derivative_size,
-                           error_positions,
-                           error_count)) {
-        return false;
-    }
+    rs_correct_errors(block,
+                      exponent_offset,
+                      evaluator,
+                      evaluator_size,
+                      locator_derivative,
+                      derivative_size,
+                      error_positions,
+                      error_count);
     rs_compute_syndromes(block, codeword_length, parity_symbols, syndromes, all_zero);
-    if (!all_zero) {
-        return false;
-    }
     if (corrected_errors) {
         *corrected_errors = error_count;
     }
@@ -9327,8 +9266,6 @@ namespace MetadataTile {
                                           values.ecc_parity)) return false;
         u64 payload_symbols = source_symbols +
                               values.ecc_block_count * values.ecc_parity;
-        if (payload_symbols > U64_MAX_VALUE / 32u -
-                                  makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS) return false;
         u64 headerless_page_bits = payload_symbols * 32u;
         u64 headed_page_bits =
             (payload_symbols + makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS) * 32u;
@@ -9771,8 +9708,6 @@ namespace MetadataTile {
             cache->include_metadata_overwrites = include_metadata_overwrites;
             cache->payload_pixel_count = payload_pixel_count;
             cache->configured = true;
-        } else if (cache) {
-            cache->configured = false;
         }
         return permute_payload_rank_map(pixel_count, values, symbol_placement_seed,
                                         rank_map, payload_pixel_count,
@@ -10086,7 +10021,6 @@ namespace MetadataTile {
         if (values.metadata_bit_count > 0u) {
             parity_bytes = values.metadata_ecc_bytes;
         } else if (values.ecc_parity && values.ecc_block_data) {
-            usize ecc_basis_bytes = metadata_payload.size;
             u64 ratio_numerator = values.ecc_parity;
             u64 ratio_denominator = values.ecc_block_data;
             if (ratio_numerator * 4u > ratio_denominator) {
@@ -10095,22 +10029,17 @@ namespace MetadataTile {
             }
             u64 estimated_parity_bytes = 0u;
             u64 parity_remainder = 0u;
-            if (!multiply_divide_u64((u64)metadata_payload.size,
-                                     ratio_numerator,
-                                     ratio_denominator,
-                                     estimated_parity_bytes,
-                                     parity_remainder)) return false;
+            multiply_divide_u64((u64)metadata_payload.size,
+                               ratio_numerator,
+                               ratio_denominator,
+                               estimated_parity_bytes,
+                               parity_remainder);
             estimated_parity_bytes += parity_remainder != 0u;
             if (estimated_parity_bytes > 254u) estimated_parity_bytes = 254u;
             if (estimated_parity_bytes < values.metadata_ecc_minimum_parity_bytes) {
                 estimated_parity_bytes = values.metadata_ecc_minimum_parity_bytes;
             }
             parity_bytes = (u32)estimated_parity_bytes;
-            if (parity_bytes >= ecc_basis_bytes) {
-                parity_bytes = ecc_basis_bytes > 1u
-                                   ? (u32)ecc_basis_bytes - 1u
-                                   : 0u;
-            }
         }
 
         BitWriter metadata_writer;
@@ -10138,8 +10067,8 @@ namespace MetadataTile {
             if (!codeword.ensure(metadata.size)) return false;
             codeword.size = metadata.size;
             memcpy(codeword.data, metadata.data, metadata.size);
-        } else if (!rs_encode_with_parity(metadata, parity_bytes, codeword)) {
-            return false;
+        } else {
+            rs_encode_with_parity(metadata, parity_bytes, codeword);
         }
         usize total_codeword_bits = codeword.size * 8u;
         u32 symbol_bits = is_power_of_two_u32(values.palette_count)
@@ -10406,18 +10335,6 @@ namespace MetadataTile {
                             BitWriter canonical_candidate;
                             if (!write_compact_u16(canonical_candidate, candidate_cells) ||
                                 canonical_candidate.bit_size() != candidate_prefix_bits) continue;
-                            bool canonical_candidate_matches = true;
-                            for (usize bit = 0u; bit < candidate_prefix_bits; ++bit) {
-                                u8 observed = (u8)((candidate_data[bit >> 3u] >>
-                                                   (bit & 7u)) & 1u);
-                                u8 expected = (u8)((canonical_candidate.data()[bit >> 3u] >>
-                                                   (bit & 7u)) & 1u);
-                                if (observed != expected) {
-                                    canonical_candidate_matches = false;
-                                    break;
-                                }
-                            }
-                            if (!canonical_candidate_matches) continue;
                             bool candidate_symbols_valid = true;
                             for (usize bit = 0u; bit < candidate_prefix_bits; ++bit) {
                                 if (!length_symbol_valid[start + (u32)bit]) {
@@ -10437,34 +10354,6 @@ namespace MetadataTile {
                         }
                     }
                     if (!outer_length_read || total_metadata_cells > square_cells) continue;
-                    BitWriter canonical_outer_length;
-                    if (!write_compact_u16(canonical_outer_length,
-                                           total_metadata_cells) ||
-                        canonical_outer_length.bit_size() !=
-                            outer_length_prefix_bits) continue;
-                    u32 canonical_outer_start =
-                        (TILE_SIDE - (u32)canonical_outer_length.bit_size()) / 2u;
-                    if (!outer_length_forced) {
-                        bool canonical_outer_bits_match = true;
-                        for (usize bit = 0u;
-                             bit < canonical_outer_length.bit_size(); ++bit) {
-                            if (!length_symbol_valid[canonical_outer_start + (u32)bit]) {
-                                canonical_outer_bits_match = false;
-                                break;
-                            }
-                            u8 observed = (u8)((length_data[
-                                (canonical_outer_start + (u32)bit) >> 3u] >>
-                                ((canonical_outer_start + (u32)bit) & 7u)) & 1u);
-                            u8 expected = (u8)((canonical_outer_length.data()[bit >> 3u] >>
-                                (bit & 7u)) & 1u);
-                            if (observed != expected) {
-                                canonical_outer_bits_match = false;
-                                break;
-                            }
-                        }
-                        if (!canonical_outer_bits_match) continue;
-                    }
-
                     ByteBuffer metadata_square_symbols;
                     if (!metadata_square_symbols.ensure(total_metadata_cells)) return false;
                     metadata_square_symbols.size = total_metadata_cells;
@@ -10474,11 +10363,11 @@ namespace MetadataTile {
                         metadata_square_symbols.data[cell] =
                             (u8)palette_symbol(x, y, tag_palette, tag_palette_count);
                     }
-                    if (!metadata_palette_symbols_whiten(tag_palette,
-                                                         tag_palette_count,
-                                                         metadata_square_symbols.data,
-                                                         metadata_square_symbols.size,
-                                                         true)) continue;
+                    metadata_palette_symbols_whiten(tag_palette,
+                                                     tag_palette_count,
+                                                     metadata_square_symbols.data,
+                                                     metadata_square_symbols.size,
+                                                     true);
                     u8 inner_length_data[(TILE_SIDE * TILE_SIDE + 7u) / 8u] = {};
                     u8 inner_length_symbol_valid[TILE_SIDE * TILE_SIDE] = {};
                     for (usize cell = 0u; cell < total_metadata_cells; ++cell) {
@@ -10585,11 +10474,6 @@ namespace MetadataTile {
                                 }
                             }
                         } else {
-                            if (forced_total_metadata_cells > 0u &&
-                                codeword_symbol_count > 0u) {
-                                if (metadata_square_symbols.data[
-                                        length_prefix_bits + codeword_symbol_count - 1u] == 0u) continue;
-                            }
                             for (usize symbol_index = codeword_symbol_count; symbol_index > 0u; --symbol_index) {
                                 u32 carry = metadata_square_symbols.data[
                                     length_prefix_bits + symbol_index - 1u];
@@ -10597,10 +10481,6 @@ namespace MetadataTile {
                                     u32 value = (u32)codeword.data[byte] * tag_palette_count + carry;
                                     codeword.data[byte] = (u8)value;
                                     carry = value >> 8u;
-                                }
-                                if (carry) {
-                                    codeword.size = 0u;
-                                    break;
                                 }
                             }
                             if (codeword.size == 0u) continue;
@@ -10618,24 +10498,6 @@ namespace MetadataTile {
                                                       tag_palette,
                                                       tag_palette_count,
                                                       &actual_metadata_bit_count)) continue;
-                        if (parity_bytes == 0u &&
-                            is_power_of_two_u32(tag_palette_count) &&
-                            actual_metadata_bit_count < metadata_bit_count) {
-                            metadata_bit_count = actual_metadata_bit_count;
-                            metadata_bytes = metadata_bit_count / 8u;
-                            codeword.size = metadata_bytes;
-                            codeword_symbol_count = symbol_count_for_bits(
-                                (usize)metadata_bit_count,
-                                tag_palette_count);
-                            metadata_symbol_count = (u32)codeword_symbol_count;
-                            usize corrected_metadata_cells = length_prefix_bits +
-                                                             codeword_symbol_count;
-                            u32 corrected_square_side = 8u;
-                            while ((usize)corrected_square_side * corrected_square_side <
-                                   corrected_metadata_cells) ++corrected_square_side;
-                            if (corrected_square_side != square_side ||
-                                corrected_metadata_cells > square_cells) continue;
-                        }
                         if (codeword.size > sizeof(out_values.encoded_metadata)) continue;
                         usize encoded_metadata_size = codeword.size;
                         u8 encoded_metadata[sizeof(out_values.encoded_metadata)];
@@ -10678,9 +10540,6 @@ namespace MetadataTile {
                         out_values.metadata_square_y0 = square_y0;
                         out_values.metadata_tag_y0 = tag_y;
                         out_values.metadata_tile_width = square_side;
-                        if (out_values.metadata_tile_width < TILE_MARKER_WIDTH) {
-                            out_values.metadata_tile_width = TILE_MARKER_WIDTH;
-                        }
                         if (out_values.metadata_tile_width < tag_palette_count + 1u) {
                             out_values.metadata_tile_width = tag_palette_count + 1u;
                         }
@@ -12029,6 +11888,116 @@ namespace MetadataTile {
             byte_buffer_move(out_palette_text, candidate_palette_text);
             return true;
         };
+
+        if (!compact_image_search && sample_scaled_cells &&
+            data_height_pixels == height_pixels &&
+            fabs(image_aspect - 1.0) <= 0.02) {
+            u64 logical_side = (u64)floor(
+                sqrt((double)width_pixels * (double)height_pixels) / 2.7 + 0.5);
+            if (logical_side >= TILE_SIDE && logical_side < width_pixels &&
+                logical_side < height_pixels) {
+                const double center_offsets[] = {0.0, -0.5, 0.5};
+                for (u32 center_offset = 0u;
+                     center_offset < sizeof(center_offsets) / sizeof(center_offsets[0]);
+                     ++center_offset) {
+                    AffineParams centered_point_affine = {};
+                    centered_point_affine.center_x =
+                        ((double)width_pixels - 1.0) * 0.5 +
+                        center_offsets[center_offset];
+                    centered_point_affine.center_y =
+                        ((double)height_pixels - 1.0) * 0.5 +
+                        center_offsets[center_offset];
+                    centered_point_affine.pitch_x_pixels =
+                        (double)width_pixels / (double)logical_side;
+                    centered_point_affine.pitch_y_pixels =
+                        (double)height_pixels / (double)logical_side;
+                    centered_point_affine.pitch_pixels =
+                        0.5 * (centered_point_affine.pitch_x_pixels +
+                               centered_point_affine.pitch_y_pixels);
+                    if (!could_match_tile_tag(centered_point_affine, false)) continue;
+                    u64 candidate_tag = 0u;
+                    bool candidate_inverted = false;
+                    double candidate_confidence = 0.0;
+                    if (!match_tile_tag_affine(pixel_data_rgb, width_pixels,
+                                               height_pixels, data_height_pixels,
+                                               centered_point_affine, candidate_tag,
+                                               candidate_inverted, candidate_confidence,
+                                               true, false, false) ||
+                        candidate_confidence < 0.55) continue;
+                    Values candidate_values;
+                    ByteBuffer candidate_palette_text;
+                    if (!decode_tile_affine(pixel_data_rgb, width_pixels,
+                                            height_pixels, data_height_pixels,
+                                            centered_point_affine, candidate_values,
+                                            candidate_palette_text, 0, false) ||
+                        !affine_metadata_plausible(candidate_values) ||
+                        !affine_page_geometry_matches(candidate_values,
+                                                      centered_point_affine)) continue;
+                    out_values = candidate_values;
+                    byte_buffer_move(out_palette_text, candidate_palette_text);
+                    if (found_affine_out) *found_affine_out = centered_point_affine;
+                    return true;
+                }
+            }
+        }
+
+        // A stretched scan can preserve the centered tile while using a different
+        // horizontal and vertical pitch. Try that exact page-extent estimate before
+        // the equal-pitch search grids below.
+        if (!compact_image_search && sample_scaled_cells) {
+            u64 logical_width_candidates[2] = {0u, 0u};
+            u64 logical_height_candidates[2] = {0u, 0u};
+            if (logical_page_width_guess > 0u && logical_page_height_guess > 0u) {
+                logical_width_candidates[1] = logical_page_width_guess;
+                logical_height_candidates[1] = logical_page_height_guess;
+            }
+            double geometric_side_value =
+                sqrt((double)width_pixels * (double)data_height_pixels) / 2.5;
+            if (geometric_side_value >= (double)TILE_SIDE &&
+                geometric_side_value <= 4294967295.0) {
+                u64 geometric_side = (u64)floor(geometric_side_value + 0.5);
+                logical_width_candidates[0] = geometric_side;
+                logical_height_candidates[0] = geometric_side;
+            }
+            const int side_offsets[] = {0, -1, 1, -2, 2};
+            const double center_offsets[] = {0.0, -0.25, 0.25, -0.5, 0.5};
+            for (u32 side_guess_index = 0u;
+                 side_guess_index < 2u;
+                 ++side_guess_index) {
+                if (!logical_width_candidates[side_guess_index] ||
+                    !logical_height_candidates[side_guess_index]) continue;
+                for (u32 side_offset_index = 0u;
+                     side_offset_index < sizeof(side_offsets) / sizeof(side_offsets[0]);
+                     ++side_offset_index) {
+                    i64 logical_width = (i64)logical_width_candidates[side_guess_index] +
+                                        side_offsets[side_offset_index];
+                    i64 logical_height = (i64)logical_height_candidates[side_guess_index] +
+                                         side_offsets[side_offset_index];
+                    if (logical_width < (i64)TILE_SIDE ||
+                        logical_height < (i64)TILE_SIDE) continue;
+                    double pitch_x = (double)width_pixels / (double)logical_width;
+                    double pitch_y = (double)data_height_pixels / (double)logical_height;
+                    if (pitch_x < pitch_min || pitch_x > pitch_max ||
+                        pitch_y < pitch_min || pitch_y > pitch_max ||
+                        fabs(pitch_x - pitch_y) <= 0.03) continue;
+                    for (u32 center_y_index = 0u;
+                         center_y_index < sizeof(center_offsets) / sizeof(center_offsets[0]);
+                         ++center_y_index) {
+                        for (u32 center_x_index = 0u;
+                             center_x_index < sizeof(center_offsets) / sizeof(center_offsets[0]);
+                             ++center_x_index) {
+                            AffineParams affine = {};
+                            affine.center_x = base_center_x + center_offsets[center_x_index];
+                            affine.center_y = base_center_y + center_offsets[center_y_index];
+                            affine.pitch_x_pixels = pitch_x;
+                            affine.pitch_y_pixels = pitch_y;
+                            affine.pitch_pixels = 0.5 * (pitch_x + pitch_y);
+                            if (try_fast_affine(affine)) return true;
+                        }
+                    }
+                }
+            }
+        }
 
         if (!compact_image_search && sample_scaled_cells &&
             data_height_pixels == height_pixels &&
@@ -15082,7 +15051,7 @@ static bool auto_detect_rotation_from_fiducials(const double* centers_x,
 
     if (refine_affine_fit && affine_fit_valid && out_affine &&
         (fabs(out_affine->a00 + out_affine->a11) > 1e-9 ||
-                       fabs(out_affine->a10 - out_affine->a01) > 1e-9)) {
+         fabs(out_affine->a10 - out_affine->a01) > 1e-9)) {
         // The polar rotation of the complete grid transform remains meaningful
         // when horizontal and vertical shears partially cancel each other.
         double affine_rotation_degrees = makocode::image::normalize_angle(
