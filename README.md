@@ -11,9 +11,9 @@ The payload `makocode` encoded by regression fixtures 0001–0004 with metadata 
 <table>
   <tr><th>2 colors</th><th>4 colors</th><th>5 colors</th><th>8 colors</th></tr>
   <tr>
-    <td><a href="images/0001_makocode_2_colors.ppm"><img alt="0001: metadata-enabled makocode encoding with 2 colors and no fiducials" src="images/0001_makocode_2_colors.png" width="192" style="image-rendering: pixelated; image-rendering: crisp-edges;"></a></td>
-    <td><a href="images/0002_makocode_4_colors.ppm"><img alt="0002: makocode encoded with 4 colors" src="images/0002_makocode_4_colors.png" width="192" style="image-rendering: pixelated; image-rendering: crisp-edges;"></a></td>
-    <td><a href="images/0003_makocode_5_colors.ppm"><img alt="0003: makocode encoded with 5 colors" src="images/0003_makocode_5_colors.png" width="192" style="image-rendering: pixelated; image-rendering: crisp-edges;"></a></td>
-    <td><a href="images/0004_makocode_8_colors.ppm"><img alt="0004: makocode encoded with 8 colors" src="images/0004_makocode_8_colors.png" width="192" style="image-rendering: pixelated; image-rendering: crisp-edges;"></a></td>
+    <td><a href="images/0001_makocode_2_colors.ppm"><img alt="0001: metadata-enabled makocode encoding with 2 colors and no fiducials" src="images/0001_makocode_2_colors_preview.png" width="192"></a></td>
+    <td><a href="images/0002_makocode_4_colors.ppm"><img alt="0002: makocode encoded with 4 colors" src="images/0002_makocode_4_colors_preview.png" width="192"></a></td>
+    <td><a href="images/0003_makocode_5_colors.ppm"><img alt="0003: makocode encoded with 5 colors" src="images/0003_makocode_5_colors_preview.png" width="192"></a></td>
+    <td><a href="images/0004_makocode_8_colors.ppm"><img alt="0004: makocode encoded with 8 colors" src="images/0004_makocode_8_colors_preview.png" width="192"></a></td>
   </tr>
 </table>
