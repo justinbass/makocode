@@ -3881,6 +3881,8 @@ if(!text_matches(MINIFY_DIRECTIVE_VALUE,"preprocessor directive kept"))return 4;
 }
 
 static void rs_erasures_case(){
+    require(makocode::gf_div(0u, 3u) == 0u,
+            "GF division did not preserve a zero numerator");
     const u16 data_symbols=32,parity_symbols=12,codeword_length=data_symbols+parity_symbols;u8 generator[makocode::RS_POLY_CAPACITY];u16 generator_length=0;
     require(makocode::rs_build_generator(parity_symbols,generator,generator_length)&&generator_length==parity_symbols+1,"RS generator setup failed");
     std::array<u8,makocode::RS_FIELD_SIZE> original{};for(u16 i=0;i<data_symbols;++i)original[i]=static_cast<u8>((i*37u+11u)&255u);
@@ -3899,6 +3901,27 @@ static void rs_erasures_case(){
     require(!makocode::rs_decode_block(damaged.data(),data_symbols,parity_symbols,&corrected,over_erased,5),"RS s+2e=p+1 unexpectedly decoded");
     u16 duplicate[2]={4,4};memcpy(damaged.data(),original.data(),sizeof(original));damaged[4]^=0x5a;require(!makocode::rs_decode_block(damaged.data(),data_symbols,parity_symbols,&corrected,duplicate,2),"RS duplicate erasure accepted");
     u16 out_of_range[1]={codeword_length};require(!makocode::rs_decode_block(original.data(),data_symbols,parity_symbols,&corrected,out_of_range,1),"RS out-of-range erasure accepted");
+    const u16 single_data_symbols = 1u, single_parity_symbols = 8u;
+    u8 single_generator[makocode::RS_POLY_CAPACITY];
+    u16 single_generator_length = 0u;
+    require(makocode::rs_build_generator(single_parity_symbols, single_generator,
+                                         single_generator_length),
+            "single-symbol RS generator setup failed");
+    u8 single_original[9] = {0xA7u};
+    makocode::rs_compute_parity(single_generator, single_parity_symbols,
+                                single_original, single_data_symbols,
+                                single_original + single_data_symbols);
+    u8 single_damaged[9];
+    memcpy(single_damaged, single_original, sizeof(single_original));
+    u16 single_erasures[3] = {0u, 4u, 8u};
+    for (u16 i = 0u; i < 3u; ++i) {
+        single_damaged[single_erasures[i]] ^= (u8)(0x51u + i);
+    }
+    require(makocode::rs_decode_block(single_damaged, single_data_symbols,
+                                      single_parity_symbols, &corrected,
+                                      single_erasures, 3u) && corrected == 3u &&
+                memcmp(single_damaged, single_original, sizeof(single_original)) == 0,
+            "single-symbol RS erasure recovery did not restore the codeword");
     const u16 ld=26,lp=229,le=69,unknown=80;std::array<u8,makocode::RS_FIELD_SIZE> large{},large_damaged{};u8 lg[makocode::RS_POLY_CAPACITY];u16 lgl=0,erased[le];
     require(makocode::rs_build_generator(lp,lg,lgl)&&lgl,"high-parity generator failed");for(u16 i=0;i<ld;++i)large[i]=static_cast<u8>((i*91u+43u)&255u);makocode::rs_compute_parity(lg,lp,large.data(),ld,large.data()+ld);
     memcpy(large_damaged.data(),large.data(),sizeof(large));for(u16 i=0;i<le;++i){erased[i]=i;large_damaged[i]^=static_cast<u8>(0x21u+i);}std::array<u8,makocode::RS_FIELD_SIZE> pure=large_damaged;
@@ -5470,6 +5493,18 @@ static void palette_symbol_codec_case(){
 
 static void metadata_palette_marker_case() {
     const std::string id = "0131_metadata_palette_markers";
+    const PaletteColor low_gap_palette[2] = {
+        {100u, 100u, 100u}, {125u, 125u, 125u}};
+    const u8 low_gap_sample[3] = {100u, 100u, 100u};
+    double marker_margin = 0.0;
+    require(MetadataTile::palette_marker_bit(low_gap_sample, low_gap_palette,
+                                             2u, false, &marker_margin) &&
+                marker_margin > 0.0,
+            id + ": low-contrast palette marker did not choose the nearer one endpoint");
+    require(!MetadataTile::palette_marker_bit(low_gap_sample, low_gap_palette,
+                                              2u, true, &marker_margin) &&
+                marker_margin < 0.0,
+            id + ": inverted low-contrast marker did not invert its bit and margin");
     const std::string payload_text = "makocode";
     struct MarkerFixture {
         const char* name;
@@ -7458,6 +7493,18 @@ static std::vector<TestCase> build_cases() {
         };
         require(detect_vertical_scale_palette(pixels, 1u, 6u, 1u, nullptr) == 1u,
                 "0350_vertical_palette_scale_rejects_low_run_support: accepted sparse run evidence");
+    }});
+    cases.push_back({"0400_vertical_palette_scale_rejects_nondivisor","Palette scale detection rejects repeated runs incompatible with image height",[](const fs::path&){
+        u8 pixels[33] = {};
+        const u8 palette_indices[11] = {0u,0u,1u,1u,2u,2u,3u,3u,4u,4u,5u};
+        for (u32 row = 0u; row < 11u; ++row) {
+            const PaletteColor& color = PALETTE_RGB_CMY_WB[palette_indices[row]];
+            pixels[row * 3u] = color.r;
+            pixels[row * 3u + 1u] = color.g;
+            pixels[row * 3u + 2u] = color.b;
+        }
+        require(detect_vertical_scale_palette(pixels, 1u, 11u, 3u, nullptr) == 1u,
+                "0400_vertical_palette_scale_rejects_nondivisor: accepted a scale that does not divide the image height");
     }});
     cases.push_back({"0322_fiducial_sampling_integral_allocation_fallback","Fiducial sampling matches the direct calculation when its integral image allocation fails",[](const fs::path&){
         const std::string id = "0322_fiducial_sampling_integral_allocation_fallback";
@@ -9497,6 +9544,345 @@ static std::vector<TestCase> build_cases() {
         require(!extracted_ok,
                 id + ": accepted a non-gray palette override for a built-in gray stream");
     }});
+    cases.push_back({"0393_lzma_rejects_invalid_stream","LZMA decoding rejects malformed nonempty input",[](const fs::path&){
+        const u8 invalid_stream[] = {0xFFu};
+        makocode::ByteBuffer output;
+        require(!lzma_decompress(invalid_stream, 8u, output, 1u, false,
+                                 nullptr, false),
+                "0393_lzma_rejects_invalid_stream: accepted a malformed stream");
+    }});
+    cases.push_back({"0394_palette_symbol_whitening_boundaries","Palette symbol whitening enforces counter and rejection boundaries",[](const fs::path&){
+        const std::string id = "0394_palette_symbol_whitening_boundaries";
+        makocode::PaletteSymbolProfile profile;
+        require(makocode::palette_symbol_profile(6u, profile), id + ": q6 profile setup failed");
+        require(makocode::palette_symbol_interleaved_offset(
+                    0u, 2u, U64_MAX_VALUE, 0u) == U64_MAX_VALUE,
+                id + ": interleaved offset wrapped on a u64 multiplication overflow");
+        u8 base_key[32];
+        for (u32 i = 0u; i < sizeof(base_key); ++i) base_key[i] = (u8)(i * 7u + 3u);
+
+        makocode::ByteBuffer symbols;
+        require(symbols.ensure(8u), id + ": symbol buffer allocation failed");
+        symbols.size = 4u;
+        memset(symbols.data, 0, symbols.size);
+        require(!makocode::palette_symbol_password_mask_from_key(
+                    profile, symbols, base_key, false, 4ull * 0x100000000ull) &&
+                    read_le_u32(symbols.data) == 0u,
+                id + ": password mask accepted an initial counter beyond ChaCha20 range");
+        symbols.size = 8u;
+        memset(symbols.data, 0, symbols.size);
+        require(!makocode::palette_symbol_password_mask_from_key(
+                    profile, symbols, base_key, false, 4ull * 0xFFFFFFFFull + 3ull),
+                id + ": password mask wrapped its counter after the final block");
+        symbols.size = 4u;
+        write_le_u32(symbols.data, (u32)profile.field_order);
+        require(!makocode::palette_symbol_password_mask_from_key(
+                    profile, symbols, base_key, false, 0u) &&
+                    read_le_u32(symbols.data) == profile.field_order,
+                id + ": password mask accepted an out-of-field symbol");
+
+        makocode::PaletteSymbolProfile rejection_profile = profile;
+        rejection_profile.field_order = 0x8000000000000001ull;
+        const u64 rejection_threshold = (0ull - rejection_profile.field_order) %
+                                        rejection_profile.field_order;
+        static const u8 password_key_domain[] = "MakoCode v0 symbol mask key";
+        static const u8 password_stream_domain[] = "MakoCode v0 symbol mask stream";
+        u8 password_stream_key[32], password_nonce_digest[32], password_nonce[12] = {};
+        require(makocode::hmac_sha256(base_key, sizeof(base_key), password_key_domain,
+                                      sizeof(password_key_domain) - 1u,
+                                      password_stream_key) &&
+                    makocode::hmac_sha256(password_stream_key, sizeof(password_stream_key),
+                                          password_stream_domain,
+                                          sizeof(password_stream_domain) - 1u,
+                                          password_nonce_digest),
+                id + ": password rejection stream derivation failed");
+        memcpy(password_nonce, password_nonce_digest, sizeof(password_nonce));
+        u64 password_fallback_index = U64_MAX_VALUE;
+        u32 password_fallback_value = 0u;
+        u64 password_double_reject_index = U64_MAX_VALUE;
+        for (u32 block = 0u; block < 256u &&
+             (password_fallback_index == U64_MAX_VALUE ||
+              password_double_reject_index == U64_MAX_VALUE); ++block) {
+            u8 random_block[64];
+            makocode::chacha20_block(password_stream_key, password_nonce, block,
+                                     random_block);
+            u64 first = read_le_u64(random_block);
+            u64 second = read_le_u64(random_block + 8u);
+            if (first < rejection_threshold && second >= rejection_threshold &&
+                (u32)(first % rejection_profile.field_order) !=
+                    (u32)(second % rejection_profile.field_order)) {
+                password_fallback_index = (u64)block * 4u;
+                password_fallback_value = (u32)(second % rejection_profile.field_order);
+            }
+            if (first < rejection_threshold && second < rejection_threshold) {
+                password_double_reject_index = (u64)block * 4u;
+            }
+        }
+        require(password_fallback_index != U64_MAX_VALUE &&
+                    password_double_reject_index != U64_MAX_VALUE,
+                id + ": password rejection boundary fixtures were not found");
+        symbols.size = 4u;
+        write_le_u32(symbols.data, 0u);
+        require(makocode::palette_symbol_password_mask_from_key(
+                    rejection_profile, symbols, base_key, false,
+                    password_fallback_index) &&
+                    read_le_u32(symbols.data) == password_fallback_value,
+                id + ": password mask did not use the accepted fallback sample");
+        write_le_u32(symbols.data, 0u);
+        require(!makocode::palette_symbol_password_mask_from_key(
+                    rejection_profile, symbols, base_key, false,
+                    password_double_reject_index) &&
+                    read_le_u32(symbols.data) == 0u,
+                id + ": password mask accepted two rejected samples or changed the symbol");
+
+        symbols.size = 4u;
+        memset(symbols.data, 0, symbols.size);
+        require(!makocode::palette_symbol_public_whiten(
+                    profile, symbols, false, 4ull * 0x100000000ull) &&
+                    read_le_u32(symbols.data) == 0u,
+                id + ": public whitening accepted an initial counter beyond ChaCha20 range");
+        symbols.size = 8u;
+        memset(symbols.data, 0, symbols.size);
+        require(!makocode::palette_symbol_public_whiten(
+                    profile, symbols, false, 4ull * 0xFFFFFFFFull + 3ull),
+                id + ": public whitening wrapped its counter after the final block");
+        symbols.size = 4u;
+        write_le_u32(symbols.data, (u32)profile.field_order);
+        require(!makocode::palette_symbol_public_whiten(profile, symbols, false) &&
+                    read_le_u32(symbols.data) == profile.field_order,
+                id + ": public whitening accepted an out-of-field symbol");
+
+        u8 public_seed[64] = {};
+        write_le_u64(public_seed, makocode::PALETTE_SYMBOL_PUBLIC_WHITENING_CONTEXT);
+        write_le_u64(public_seed + 8u, rejection_profile.field_order);
+        write_le_u32(public_seed + 16u, rejection_profile.palette_size);
+        write_le_u32(public_seed + 20u, rejection_profile.field_characteristic);
+        write_le_u32(public_seed + 24u, rejection_profile.field_degree);
+        write_le_u32(public_seed + 28u, rejection_profile.palette_digit_degree);
+        memcpy(public_seed + 32u, rejection_profile.field_polynomial,
+               sizeof(rejection_profile.field_polynomial));
+        static const u8 public_key_domain[] = "MakoCode v0 public symbol whitening key";
+        static const u8 public_stream_domain[] = "MakoCode v0 public symbol whitening stream";
+        u8 public_stream_key[32], public_nonce_digest[32], public_nonce[12] = {};
+        require(makocode::hmac_sha256(public_seed, sizeof(public_seed), public_key_domain,
+                                      sizeof(public_key_domain) - 1u,
+                                      public_stream_key) &&
+                    makocode::hmac_sha256(public_stream_key, sizeof(public_stream_key),
+                                          public_stream_domain,
+                                          sizeof(public_stream_domain) - 1u,
+                                          public_nonce_digest),
+                id + ": public rejection stream derivation failed");
+        memcpy(public_nonce, public_nonce_digest, sizeof(public_nonce));
+        u64 public_fallback_index = U64_MAX_VALUE;
+        u32 public_fallback_value = 0u;
+        u64 public_double_reject_index = U64_MAX_VALUE;
+        for (u32 block = 0u; block < 256u &&
+             (public_fallback_index == U64_MAX_VALUE ||
+              public_double_reject_index == U64_MAX_VALUE); ++block) {
+            u8 random_block[64];
+            makocode::chacha20_block(public_stream_key, public_nonce, block,
+                                     random_block);
+            u64 first = read_le_u64(random_block);
+            u64 second = read_le_u64(random_block + 8u);
+            if (first < rejection_threshold && second >= rejection_threshold &&
+                (u32)(first % rejection_profile.field_order) !=
+                    (u32)(second % rejection_profile.field_order)) {
+                public_fallback_index = (u64)block * 4u;
+                public_fallback_value = (u32)(second % rejection_profile.field_order);
+            }
+            if (first < rejection_threshold && second < rejection_threshold) {
+                public_double_reject_index = (u64)block * 4u;
+            }
+        }
+        require(public_fallback_index != U64_MAX_VALUE &&
+                    public_double_reject_index != U64_MAX_VALUE,
+                id + ": public rejection boundary fixtures were not found");
+        symbols.size = 4u;
+        write_le_u32(symbols.data, 0u);
+        require(makocode::palette_symbol_public_whiten(
+                    rejection_profile, symbols, false, public_fallback_index) &&
+                    read_le_u32(symbols.data) == public_fallback_value,
+                id + ": public whitening did not use the accepted fallback sample");
+        write_le_u32(symbols.data, 0u);
+        require(!makocode::palette_symbol_public_whiten(
+                    rejection_profile, symbols, false, public_double_reject_index) &&
+                    read_le_u32(symbols.data) == 0u,
+                id + ": public whitening accepted two rejected samples or changed the symbol");
+    }});
+    cases.push_back({"0395_palette_symbol_rejects_invalid_header","Palette stream rejects a valid RS header with the wrong magic symbol",[](const fs::path&){
+        const std::string id = "0395_palette_symbol_rejects_invalid_header";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x4Du, 0x61u, 0x6Bu, 0x6Fu, 0x43u, 0x6Fu, 0x64u, 0x65u};
+        makocode::ByteBuffer encoded, raw_header, header_data, wrong_header;
+        makocode::ByteBuffer no_erasures, recovered;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           0.05, 0u, 0u, nullptr, 0u,
+                                                           encoded, summary),
+                id + ": valid stream setup failed");
+        require(makocode::palette_symbol_copy_range(
+                    encoded, 0u, makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS,
+                    raw_header) &&
+                    makocode::palette_symbol_public_whiten(profile, raw_header, true) &&
+                    makocode::palette_rs_decode(
+                        profile, raw_header,
+                        makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS,
+                        makocode::PALETTE_SYMBOL_BOOTSTRAP_DATA_SYMBOLS,
+                        no_erasures, header_data),
+                id + ": valid header extraction failed");
+        write_le_u32(header_data.data, 77u);
+        require(makocode::palette_rs_encode(
+                    profile, header_data,
+                    makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS,
+                    makocode::PALETTE_SYMBOL_BOOTSTRAP_DATA_SYMBOLS,
+                    wrong_header) &&
+                    makocode::palette_symbol_public_whiten(profile, wrong_header, false),
+                id + ": malformed header construction failed");
+        memcpy(encoded.data, wrong_header.data, wrong_header.size);
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, no_erasures, nullptr, 0u, recovered,
+                    nullptr, nullptr, nullptr, false, false, nullptr),
+                id + ": accepted a correctly coded header with the wrong magic symbol");
+    }});
+    cases.push_back({"0396_palette_header_recovery_allocation_failure","Bootstrap-free palette recovery propagates header allocation failure",[](const fs::path&){
+        const std::string id = "0396_palette_header_recovery_allocation_failure";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x61u, 0x6Cu, 0x6Cu, 0x6Fu, 0x63u, 0x6Fu, 0x64u, 0x65u};
+        makocode::ByteBuffer encoded, recovered, no_erasures;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           0.05, 0u, 0u, nullptr, 0u,
+                                                           encoded, summary, true),
+                id + ": bootstrap-free stream setup failed");
+        makocode::PaletteSymbolHeaderRecovery recovery;
+        recovery.available = true;
+        recovery.byte_count = sizeof(payload);
+        recovery.block_count = summary.block_count;
+        recovery.data_symbols_per_block = summary.block_data_symbols;
+        recovery.parity_symbols = summary.parity_symbols;
+        recovery.overlay_erasure_budget = summary.overlay_erasure_budget;
+        recovery.unknown_error_budget = summary.unknown_error_budget;
+        require(makocode::palette_symbol_decode_stream(
+                    profile, encoded, no_erasures, nullptr, 0u, recovered,
+                    nullptr, nullptr, &recovery, false, true, nullptr) &&
+                    recovered.size == sizeof(payload) &&
+                    memcmp(recovered.data, payload, sizeof(payload)) == 0,
+                id + ": recovery fixture did not decode before allocation failure injection");
+
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool decoded = makocode::palette_symbol_decode_stream(
+            profile, encoded, no_erasures, nullptr, 0u, recovered,
+            nullptr, nullptr, &recovery, false, true, nullptr);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        require(!decoded && failed_size == 128ul,
+                id + ": header recovery did not propagate its first 128-byte allocation failure");
+    }});
+    cases.push_back({"0397_palette_symbol_rejects_out_of_range_payload","Palette stream rejects an out-of-range whitened payload symbol",[](const fs::path&){
+        const std::string id = "0397_palette_symbol_rejects_out_of_range_payload";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x6Fu, 0x75u, 0x74u, 0x20u, 0x6Fu, 0x66u, 0x20u, 0x72u};
+        makocode::ByteBuffer encoded, recovered, no_erasures;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           0.05, 0u, 0u, nullptr, 0u,
+                                                           encoded, summary),
+                id + ": valid stream setup failed");
+        const usize payload_symbols = encoded.size / 4u -
+                                      makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS;
+        usize forged_index = payload_symbols;
+        for (usize symbol = 0u; symbol < payload_symbols; ++symbol) {
+            usize encoded_index = makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS + symbol;
+            u32 ciphertext = read_le_u32(encoded.data + encoded_index * 4u);
+            makocode::ByteBuffer probe;
+            require(probe.ensure(4u), id + ": whitening probe allocation failed");
+            probe.size = 4u;
+            write_le_u32(probe.data, 0u);
+            require(makocode::palette_symbol_public_whiten(
+                        profile, probe, true,
+                        makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS + symbol),
+                    id + ": whitening probe failed");
+            u32 inverse_zero = read_le_u32(probe.data);
+            if (inverse_zero && ciphertext < profile.field_order - inverse_zero) {
+                forged_index = symbol;
+                break;
+            }
+        }
+        require(forged_index < payload_symbols,
+                id + ": no payload symbol was available for the range-guard fixture");
+        usize encoded_index = makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS + forged_index;
+        u32 ciphertext = read_le_u32(encoded.data + encoded_index * 4u);
+        write_le_u32(encoded.data + encoded_index * 4u,
+                     (u32)profile.field_order + ciphertext);
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, no_erasures, nullptr, 0u, recovered,
+                    nullptr, nullptr, nullptr, false, false, nullptr),
+                id + ": accepted a payload symbol outside the profile field");
+    }});
+    cases.push_back({"0398_anisotropic_raster_width_offset","Anisotropic metadata geometry uses the observed one-pixel width offset",[](const fs::path&){
+        const std::string id = "0398_anisotropic_raster_width_offset";
+        const u64 expected_width = 256u, expected_height = 128u;
+        const u64 raster_width = 513u, raster_height = 384u;
+        MetadataTile::AffineParams tile_hint = {};
+        MetadataTile::Placement placement = MetadataTile::compute_center_tile_placement(
+            (u32)expected_width, (u32)expected_height);
+        require(placement.valid, id + ": logical tile placement failed");
+        tile_hint.pitch_pixels = 2.5;
+        tile_hint.pitch_x_pixels = 2.0;
+        tile_hint.pitch_y_pixels = 3.0;
+        tile_hint.center_x = ((double)raster_width / (double)expected_width) *
+            ((double)placement.x0 + (double)MetadataTile::TILE_SIDE * 0.5) - 0.5;
+        tile_hint.center_y = ((double)raster_height / (double)expected_height) *
+            ((double)placement.y0 + (double)MetadataTile::TILE_SIDE * 0.5) - 0.5;
+        AffineTransform initial_fiducial_hint, affine;
+        require(apply_direct_scaled_page_dimensions(
+                    tile_hint, expected_width, expected_height, 0u,
+                    raster_width, raster_height, false, false,
+                    initial_fiducial_hint, affine),
+                id + ": anisotropic direct scale was not selected");
+        require(fabs(affine.a00 - 513.0 / 256.0) < 0.0001 &&
+                    fabs(affine.a11 - 3.0) < 0.0001 &&
+                    fabs(affine.a01) < 0.0001 && fabs(affine.a10) < 0.0001,
+                id + ": affine scale ignored the one-pixel anisotropic raster width");
+
+        const u64 dense_expected_width = 1024u, dense_expected_height = 768u;
+        const u64 dense_raster_width = 2049u, dense_raster_height = 2304u;
+        MetadataTile::Placement dense_placement =
+            MetadataTile::compute_center_tile_placement(
+                (u32)dense_expected_width, (u32)dense_expected_height);
+        MetadataTile::AffineParams dense_hint = {};
+        dense_hint.pitch_pixels = 2.5;
+        dense_hint.pitch_x_pixels = 2.0;
+        dense_hint.pitch_y_pixels = 3.0;
+        dense_hint.center_x = ((double)dense_raster_width /
+                               (double)dense_expected_width) *
+            ((double)dense_placement.x0 + (double)MetadataTile::TILE_SIDE * 0.5) - 0.5;
+        dense_hint.center_y = ((double)dense_raster_height /
+                               (double)dense_expected_height) *
+            ((double)dense_placement.y0 + (double)MetadataTile::TILE_SIDE * 0.5) - 0.5;
+        AffineTransform dense_initial_hint, rejected_affine;
+        dense_initial_hint.a01 = 0.01;
+        require(!apply_direct_scaled_page_dimensions(
+                    dense_hint, dense_expected_width, dense_expected_height, 0u,
+                    dense_raster_width, dense_raster_height, true, true,
+                    dense_initial_hint, rejected_affine),
+                id + ": direct dimension scale ignored detected vertical skew");
+    }});
+    cases.push_back({"0399_x_dominant_scale_tolerance","Scale isotropy tolerance uses the larger dimension scale",[](const fs::path&){
+        const std::string id = "0399_x_dominant_scale_tolerance";
+        require(dimension_scales_within_isotropy_tolerance(1.01515, 1.0),
+                id + ": rejected a valid x-dominant scale delta");
+        require(dimension_scales_within_isotropy_tolerance(1.0, 1.01515),
+                id + ": rejected a valid y-dominant scale delta");
+        require(!dimension_scales_within_isotropy_tolerance(1.0153, 1.0),
+                id + ": accepted an x-dominant scale delta beyond tolerance");
+    }});
     cases.push_back({"0284_bilinear_rgb_interpolation","Bilinear RGB sampling interpolates all channels",[](const fs::path&){
         const std::string id = "0284_bilinear_rgb_interpolation";
         const u8 pixels[12] = {
@@ -9510,6 +9896,8 @@ static std::vector<TestCase> build_cases() {
         require(sample_bilinear_rgb(pixels, 2u, 2u, 2u, -1.0, 2.0, sampled) &&
                     sampled[0] == 200u && sampled[1] == 210u && sampled[2] == 220u,
                 id + ": edge coordinates were not clamped to the raster");
+        require(!sample_bilinear_rgb(pixels, 1u, 2u, 2u, 0.5, 0.5, sampled),
+                id + ": accepted a pixel stride narrower than the image");
     }});
     cases.push_back({"0285_nearest_rgb_sampling","Nearest RGB sampling selects the closest raster pixel",[](const fs::path&){
         const std::string id = "0285_nearest_rgb_sampling";
@@ -9525,6 +9913,9 @@ static std::vector<TestCase> build_cases() {
                                    0.49, 0.49, sampled) &&
                     sampled[0] == 1u && sampled[1] == 2u && sampled[2] == 3u,
                 id + ": nearest sampling rounded a point across the pixel boundary");
+        require(!sample_nearest_rgb(pixels, 1u, 2u, 2u, 4u,
+                                    0.6, 0.6, sampled),
+                id + ": accepted a pixel stride narrower than the image");
     }});
     cases.push_back({"0286_skew_raster_row_offset","Skew sampling offsets follow horizontal position",[](const fs::path&){
         const std::string id = "0286_skew_raster_row_offset";

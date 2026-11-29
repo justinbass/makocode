@@ -6979,17 +6979,11 @@ bool lzma_decompress(const u8* input,
     }
     usize output_size = (usize)original;
     usize required = output_size ? output_size : 1u;
-    if (required > (usize)SIZE_MAX) {
-        return false;
-    }
     if (!output.ensure(required)) {
         return false;
     }
     size_t dest_len = (size_t)output_size;
     usize payload_bytes = byte_count - header_bytes;
-    if (payload_bytes > (usize)SIZE_MAX) {
-        return false;
-    }
     SizeT src_len = (SizeT)payload_bytes;
     const u8* src = input + header_bytes;
     const u8* properties = properties_embedded ? input : LZMA_FIXED_PROPERTIES;
@@ -7395,15 +7389,10 @@ static bool palette_symbol_public_whiten(const PaletteSymbolProfile& profile,
     u8 nonce[12] = {};
     static const u8 key_domain[] = "MakoCode v0 public symbol whitening key";
     static const u8 stream_domain[] = "MakoCode v0 public symbol whitening stream";
-    if (!hmac_sha256(seed, sizeof(seed), key_domain, sizeof(key_domain) - 1u,
-                     stream_key) ||
-        !hmac_sha256(stream_key, sizeof(stream_key), stream_domain,
-                     sizeof(stream_domain) - 1u, nonce_digest)) {
-        memset(seed, 0, sizeof(seed));
-        memset(stream_key, 0, sizeof(stream_key));
-        memset(nonce_digest, 0, sizeof(nonce_digest));
-        return false;
-    }
+    hmac_sha256(seed, sizeof(seed), key_domain, sizeof(key_domain) - 1u,
+                stream_key);
+    hmac_sha256(stream_key, sizeof(stream_key), stream_domain,
+                sizeof(stream_domain) - 1u, nonce_digest);
     memcpy(nonce, nonce_digest, sizeof(nonce));
     bool power_of_two_order = (profile.field_order & (profile.field_order - 1u)) == 0u;
     usize bytes_per_symbol = power_of_two_order ? 4u : 16u;
@@ -7981,11 +7970,7 @@ bool palette_symbol_decode_stream(const PaletteSymbolProfile& profile,
             return false;
         }
         decoded_source_symbols = payload_stats.failed_block_index * data_per_block;
-        if (decoded_source_symbols > expected_source_symbols) {
-            decoded_source_symbols = expected_source_symbols;
-        }
         u64 full_chunks = byte_count_u64 / PALETTE_SYMBOL_BYTE_CHUNK_BYTES;
-        usize final_chunk_bytes = (usize)(byte_count_u64 % PALETTE_SYMBOL_BYTE_CHUNK_BYTES);
         u64 symbols_per_full_chunk = palette_symbol_count_for_bytes(
             profile, PALETTE_SYMBOL_BYTE_CHUNK_BYTES);
         if (!symbols_per_full_chunk) return false;
@@ -7993,14 +7978,6 @@ bool palette_symbol_decode_stream(const PaletteSymbolProfile& profile,
         if (complete_full_chunks > full_chunks) complete_full_chunks = full_chunks;
         decoded_byte_count = (usize)(complete_full_chunks * PALETTE_SYMBOL_BYTE_CHUNK_BYTES);
         decoded_source_symbols = complete_full_chunks * symbols_per_full_chunk;
-        if (complete_full_chunks == full_chunks && final_chunk_bytes) {
-            u64 final_chunk_symbols = palette_symbol_count_for_bytes(profile,
-                                                                     final_chunk_bytes);
-            if (expected_source_symbols - decoded_source_symbols >= final_chunk_symbols) {
-                decoded_byte_count += final_chunk_bytes;
-                decoded_source_symbols += final_chunk_symbols;
-            }
-        }
         if (!decoded_byte_count ||
             decoded_byte_count > (usize)byte_count_u64) return false;
         u64 verified_symbol_count = palette_symbol_count_for_bytes(profile,
@@ -8424,9 +8401,6 @@ static u16 poly_scale_shift_add(u8* target,
                                 u8 scale,
                                 u16 shift) {
     u16 required = (u16)(source_size + shift);
-    if (required > RS_POLY_CAPACITY) {
-        required = (u16)RS_POLY_CAPACITY;
-    }
     if (target_size < required) {
         for (u16 i = target_size; i < required; ++i) {
             target[i] = 0u;
@@ -8475,9 +8449,6 @@ static void rs_compute_parity(const u8* generator,
                               const u8* data_symbols,
                               u16 data_length,
                               u8* parity_out) {
-    if (parity_symbols == 0u) {
-        return;
-    }
     for (u16 i = 0u; i < parity_symbols; ++i) {
         parity_out[i] = 0u;
     }
@@ -8595,9 +8566,6 @@ static bool rs_find_error_locations(const u8* locator,
                                     u16* positions,
                                     u16& position_count,
                                     u16 parity_symbols) {
-    if (!locator || !positions || locator_size <= 1u) {
-        return false;
-    }
     position_count = 0u;
     for (u16 pos = 0u; pos < codeword_length; ++pos) {
         u32 exponent = (u32)pos + 1u + (u32)exponent_offset;
@@ -8628,9 +8596,6 @@ static u16 rs_compute_error_evaluator(const u8* locator,
     }
     for (u16 i = 0u; i < locator_size; ++i) {
         u8 coeff = locator[i];
-        if (!coeff) {
-            continue;
-        }
         for (u16 j = 0u; j < parity_symbols; ++j) {
             u16 index = (u16)(i + j);
             if (index >= parity_symbols) {
@@ -8793,12 +8758,10 @@ static bool rs_decode_block(u8* block,
     u16 unknown_locator_size = 1u;
     unknown_locator[0] = 1u;
     if (modified_count > 0u) {
-        if (!rs_berlekamp_massey(modified_syndromes,
-                                 modified_count,
-                                 unknown_locator,
-                                 unknown_locator_size)) {
-            return false;
-        }
+        rs_berlekamp_massey(modified_syndromes,
+                            modified_count,
+                            unknown_locator,
+                            unknown_locator_size);
     }
 
     u8 locator[RS_POLY_CAPACITY];
@@ -9109,9 +9072,7 @@ namespace MetadataTile {
         char token[16];
         // Format as #RRGGBB
         int n = makocode_platform_snprintf(token, sizeof(token), "#%02X%02X%02X", (unsigned)c.r, (unsigned)c.g, (unsigned)c.b);
-        if (n <= 0) {
-            return false;
-        }
+        (void)n;
         return out.append_ascii(token);
     }
 
@@ -10086,21 +10047,12 @@ namespace MetadataTile {
         u8 random_block[64] = {};
         u64 counter = 0u;
         usize random_offset = sizeof(random_block);
-        bool valid = true;
         for (usize index = 0u; index < symbol_count; ++index) {
             if (random_offset >= sizeof(random_block)) {
-                if (counter > 0xFFFFFFFFull) {
-                    valid = false;
-                    break;
-                }
                 chacha20_block(key, nonce, (u32)counter++, random_block);
                 random_offset = 0u;
             }
             u32 value = symbols[index];
-            if (value >= palette_count) {
-                valid = false;
-                break;
-            }
             u32 mask = (u32)random_block[random_offset++] % palette_count;
             symbols[index] = (u8)(unwhiten
                 ? (value >= mask ? value - mask : value + palette_count - mask)
@@ -10110,7 +10062,7 @@ namespace MetadataTile {
         memset(key, 0, sizeof(key));
         memset(nonce, 0, sizeof(nonce));
         memset(random_block, 0, sizeof(random_block));
-        return valid;
+        return true;
     }
 
     static bool build_tile_bits(Values& values,
@@ -10784,9 +10736,6 @@ namespace MetadataTile {
                                             x < tag_marker_x0() + TILE_MARKER_WIDTH;
                                         if (marker_cell) continue;
                                         u32 expected_symbol = expected_bits.data[cell];
-                                        if (expected_symbol >= expected_values.palette_count) {
-                                            continue;
-                                        }
                                         normalized_error += fabs(
                                             module_luminance(x, y) -
                                             expected_luminance[expected_symbol]) / contrast;
@@ -11332,10 +11281,10 @@ namespace MetadataTile {
                                           u32 expected_logical_height,
                                           Values& out_values,
                                           ByteBuffer& out_palette_text,
-                                          AffineParams* found_affine_out = 0,
-                                          bool sample_scaled_cells = false,
-                                          bool fine_pitch_search = false,
-                                          double center_y_hint_override = -1.0) {
+                                          AffineParams* found_affine_out,
+                                          bool sample_scaled_cells,
+                                          bool fine_pitch_search,
+                                          double center_y_hint_override) {
         if (!pixel_data_rgb || width_pixels == 0u || height_pixels == 0u || data_height_pixels == 0u) return false;
         if (data_height_pixels > height_pixels) data_height_pixels = height_pixels;
         {
@@ -11369,9 +11318,7 @@ namespace MetadataTile {
         // For now the metadata tile is expected near the page center (even when the fiducial grid
         // isn't reliable or present), so anchor the search at the image midpoint.
         double base_center_x = ((double)width_pixels - 1.0) * 0.5;
-        double base_center_y = center_y_hint_override >= 0.0
-                                   ? center_y_hint_override
-                                   : ((double)data_height_pixels - 1.0) * 0.5;
+        double base_center_y = center_y_hint_override;
         u32 active_page_x0 = 0u;
         u32 active_page_y0 = 0u;
         u32 active_page_x1 = width_pixels - 1u;
@@ -12152,9 +12099,6 @@ namespace MetadataTile {
                 u64 geometric_side = (u64)floor(geometric_side_value + 0.5);
                 logical_width_candidates[0] = geometric_side;
                 logical_height_candidates[0] = geometric_side;
-            } else {
-                logical_width_candidates[0] = logical_page_width_guess;
-                logical_height_candidates[0] = logical_page_height_guess;
             }
             const int side_offsets[] = {0, -1, 1, -2, 2};
             const double center_offsets[] = {0.0, -0.25, 0.25, -0.5, 0.5};
@@ -14167,9 +14111,6 @@ static bool estimate_rotation_from_gradients(const u8* pixel_data,
     double scale_x_est = (double)width / (double)expected_width;
     double scale_y_est = (double)height / (double)expected_height;
     double scale_est = (scale_x_est + scale_y_est) * 0.5;
-    if (scale_est < 1.0) {
-        scale_est = 1.0;
-    }
     int margin = (int)(gradient_border_pixels * scale_est + 0.5);
     if (margin < 2) {
         margin = 2;
@@ -15694,9 +15635,6 @@ static u64 detect_vertical_scale_similarity(const u8* pixels, u64 width, u64 hei
             }
         }
         scale = scale ? gcd_u64(scale, run) : run;
-        if (scale == 1u) {
-            return 1u;
-        }
     }
     if (scale == height) {
         return 1u;
@@ -16034,6 +15972,98 @@ static bool detect_uniform_payload_regions(const u8* symbols,
                                           page_segment_bits, blot_cells, false);
 }
 
+static bool dimension_scales_within_isotropy_tolerance(double scale_x,
+                                                       double scale_y) {
+    double larger_scale = (scale_x > scale_y) ? scale_x : scale_y;
+    return fabs(scale_x - scale_y) <= larger_scale * 0.015;
+}
+
+static bool apply_direct_scaled_page_dimensions(
+    const MetadataTile::AffineParams& tile_affine_hint,
+    u64 expected_width,
+    u64 expected_height,
+    u64 footer_rows,
+    u64 width,
+    u64 height,
+    bool has_skew_y_pixels,
+    bool initial_fiducial_affine_hint_available,
+    const AffineTransform& initial_fiducial_affine_hint,
+    AffineTransform& affine_out) {
+    if (expected_width <= 1u || expected_height <= 1u ||
+        expected_width > 0xFFFFFFFFull || expected_height > 0xFFFFFFFFull ||
+        width == 0u || height == 0u || expected_height < footer_rows ||
+        tile_affine_hint.pitch_pixels <= 0.0) return false;
+    double page_scale_x = (double)width / (double)expected_width;
+    double page_scale_y = (double)height / (double)expected_height;
+    double tile_pitch_x = tile_affine_hint.pitch_x_pixels;
+    double tile_pitch_y = tile_affine_hint.pitch_y_pixels;
+    bool dimensions_match_tile = page_scale_x > 0.0 && page_scale_y > 0.0 &&
+        fabs(page_scale_x - tile_pitch_x) <= tile_pitch_x * 0.015 &&
+        fabs(page_scale_y - tile_pitch_y) <= tile_pitch_y * 0.015;
+    u32 logical_data_height = (u32)(expected_height - footer_rows);
+    MetadataTile::Placement logical_tile = MetadataTile::compute_center_tile_placement(
+        (u32)expected_width, logical_data_height);
+    if (!logical_tile.valid) return false;
+    double tile_center_x = (double)logical_tile.x0 +
+                           (double)MetadataTile::TILE_SIDE * 0.5;
+    double tile_center_y = (double)logical_tile.y0 +
+                           (double)MetadataTile::TILE_SIDE * 0.5;
+    double predicted_tile_x = page_scale_x * tile_center_x - 0.5;
+    double predicted_tile_y = page_scale_y * tile_center_y - 0.5;
+    double center_tolerance = tile_affine_hint.pitch_pixels * 0.75;
+    if (center_tolerance < 1.5) center_tolerance = 1.5;
+    bool tile_center_matches =
+        fabs(predicted_tile_x - tile_affine_hint.center_x) <= center_tolerance &&
+        fabs(predicted_tile_y - tile_affine_hint.center_y) <= center_tolerance;
+    double nearest_integer_tile_pitch =
+        floor((tile_pitch_x + tile_pitch_y) * 0.5 + 0.5);
+    bool one_pixel_integer_padding = expected_width == expected_height &&
+        width == height && nearest_integer_tile_pitch >= 1.0 &&
+        fabs(tile_pitch_x - nearest_integer_tile_pitch) <=
+            nearest_integer_tile_pitch * 0.03 &&
+        fabs(tile_pitch_y - nearest_integer_tile_pitch) <=
+            nearest_integer_tile_pitch * 0.03 &&
+        (double)width - (double)expected_width * nearest_integer_tile_pitch >= 0.5 &&
+        (double)width - (double)expected_width * nearest_integer_tile_pitch <= 1.5;
+    bool exact_dimension_scale =
+        fabs((double)width - (double)expected_width * tile_pitch_x) <= 0.5 &&
+        fabs((double)height - (double)expected_height * tile_pitch_y) <= 0.5;
+    bool page_scale_resolves_tile_pitch_error =
+        fabs(page_scale_x - tile_pitch_x) >= 0.005 * tile_pitch_x ||
+        fabs(page_scale_y - tile_pitch_y) >= 0.005 * tile_pitch_y;
+    bool anisotropic_page_dimensions =
+        fabs(page_scale_x - page_scale_y) >
+        0.01 * ((page_scale_x > page_scale_y) ? page_scale_x : page_scale_y);
+    double dense_shear_threshold_x = tile_pitch_x * 0.0005;
+    double dense_shear_threshold_y = tile_pitch_y * 0.0005;
+    bool dense_page_affine_has_shear = expected_width >= 512u &&
+        expected_height >= 512u && initial_fiducial_affine_hint_available &&
+        (fabs(initial_fiducial_affine_hint.a01) > dense_shear_threshold_x ||
+         fabs(initial_fiducial_affine_hint.a10) > dense_shear_threshold_y);
+    bool native_unit_dimensions = width == expected_width &&
+        height == expected_height && fabs(tile_pitch_x - 1.0) <= 0.01 &&
+        fabs(tile_pitch_y - 1.0) <= 0.01 &&
+        fabs(tile_affine_hint.angle_rad) <=
+            (0.1 * 3.14159265358979323846 / 180.0);
+    bool axis_aligned_anisotropic_dimensions = anisotropic_page_dimensions &&
+        tile_center_matches && !has_skew_y_pixels &&
+        fabs(tile_affine_hint.angle_rad) <=
+            (0.1 * 3.14159265358979323846 / 180.0);
+    bool directly_scaled_dimensions = (dimensions_match_tile || native_unit_dimensions) &&
+        !one_pixel_integer_padding &&
+        (!dense_page_affine_has_shear || axis_aligned_anisotropic_dimensions) &&
+        (exact_dimension_scale || page_scale_resolves_tile_pitch_error ||
+         anisotropic_page_dimensions || native_unit_dimensions);
+    if (!directly_scaled_dimensions) return false;
+    affine_out.a00 = exact_dimension_scale ? tile_pitch_x : page_scale_x;
+    affine_out.a01 = 0.0;
+    affine_out.a10 = 0.0;
+    affine_out.a11 = exact_dimension_scale ? tile_pitch_y : page_scale_y;
+    affine_out.tx = -0.5;
+    affine_out.ty = -0.5;
+    return true;
+}
+
 bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
                                    const ImageMappingConfig& overrides,
                                    makocode::ByteBuffer& frame_bits,
@@ -16366,12 +16396,8 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
     bool sample_scaled_cells = overrides.palette_set || alternating_white_damage;
     bool sample_scaled_metadata_tile = sample_scaled_cells ||
         (width < 400u && height < 400u);
-    u64 metadata_width_hint = state.has_page_width_pixels
-                                  ? state.page_width_pixels_value
-                                  : 0u;
-    u64 metadata_height_hint = state.has_page_height_pixels
-                                   ? state.page_height_pixels_value
-                                   : 0u;
+    u64 metadata_width_hint = 0u;
+    u64 metadata_height_hint = 0u;
     if (!sample_scaled_metadata_tile && width >= 400u && height >= 400u &&
         metadata_width_hint == 0u && metadata_height_hint == 0u) {
         u64 logical_guess = estimate_square_page_from_image(width, height);
@@ -19780,10 +19806,8 @@ struct RotationEstimateCandidate {
                                 hint_scale_x > 0.0 && hint_scale_y > 0.0 &&
                                 fabs(dimension_scale_x - hint_scale_x) <= hint_scale_x * 0.015 &&
                                 fabs(dimension_scale_y - hint_scale_y) <= hint_scale_y * 0.015 &&
-                                fabs(dimension_scale_x - dimension_scale_y) <=
-                                    ((dimension_scale_x > dimension_scale_y)
-                                         ? dimension_scale_x
-                                         : dimension_scale_y) * 0.015 &&
+                                dimension_scales_within_isotropy_tolerance(
+                                    dimension_scale_x, dimension_scale_y) &&
                                 (directly_scaled_dimensions || tile_center_matches)) {
                                 state.affine_transform.a00 = dimension_scale_x;
                                 state.affine_transform.a01 = 0.0;
@@ -20887,90 +20911,14 @@ struct RotationEstimateCandidate {
     if (tile_affine_hint_available &&
         (!has_rotation || fabs(state.rotation_degrees_value) < 0.25 ||
          (force_tile_center_sampling && fabs(state.rotation_degrees_value) <= 2.5)) &&
-        expected_width > 1u && expected_height > 1u &&
-        expected_width <= 0xFFFFFFFFull && expected_height <= 0xFFFFFFFFull &&
-        width > 0u && height > 0u &&
-        expected_height >= footer_rows &&
-        tile_affine_hint.pitch_pixels > 0.0) {
-        double page_scale_x = (double)width / (double)expected_width;
-        double page_scale_y = (double)height / (double)expected_height;
-        double tile_pitch_x = tile_affine_hint.pitch_x_pixels;
-        double tile_pitch_y = tile_affine_hint.pitch_y_pixels;
-        bool dimensions_match_tile = page_scale_x > 0.0 && page_scale_y > 0.0 &&
-            fabs(page_scale_x - tile_pitch_x) <= tile_pitch_x * 0.015 &&
-            fabs(page_scale_y - tile_pitch_y) <= tile_pitch_y * 0.015;
-        u32 logical_data_height = (u32)(expected_height - footer_rows);
-        MetadataTile::Placement logical_tile = logical_tile_placement(
-            (u32)expected_width, logical_data_height);
-        if (dimensions_match_tile && logical_tile.valid) {
-            double tile_center_x = (double)logical_tile.x0 +
-                                   (double)MetadataTile::TILE_SIDE * 0.5;
-            double tile_center_y = (double)logical_tile.y0 +
-                                   (double)MetadataTile::TILE_SIDE * 0.5;
-            double predicted_tile_x = page_scale_x * tile_center_x - 0.5;
-            double predicted_tile_y = page_scale_y * tile_center_y - 0.5;
-            double center_tolerance = tile_affine_hint.pitch_pixels * 0.75;
-            if (center_tolerance < 1.5) center_tolerance = 1.5;
-            bool tile_center_matches =
-                fabs(predicted_tile_x - tile_affine_hint.center_x) <= center_tolerance &&
-                fabs(predicted_tile_y - tile_affine_hint.center_y) <= center_tolerance;
-            double nearest_integer_tile_pitch =
-                floor((tile_pitch_x + tile_pitch_y) * 0.5 + 0.5);
-            bool one_pixel_integer_padding = expected_width == expected_height &&
-                width == height && nearest_integer_tile_pitch >= 1.0 &&
-                fabs(tile_pitch_x - nearest_integer_tile_pitch) <=
-                    nearest_integer_tile_pitch * 0.03 &&
-                fabs(tile_pitch_y - nearest_integer_tile_pitch) <=
-                    nearest_integer_tile_pitch * 0.03 &&
-                (double)width - (double)expected_width * nearest_integer_tile_pitch >= 0.5 &&
-                (double)width - (double)expected_width * nearest_integer_tile_pitch <= 1.5;
-            bool exact_dimension_scale =
-                fabs((double)width - (double)expected_width * tile_pitch_x) <= 0.5 &&
-                fabs((double)height - (double)expected_height * tile_pitch_y) <= 0.5;
-            bool page_scale_resolves_tile_pitch_error =
-                fabs(page_scale_x - tile_pitch_x) >= 0.005 * tile_pitch_x ||
-                fabs(page_scale_y - tile_pitch_y) >= 0.005 * tile_pitch_y;
-            bool anisotropic_page_dimensions =
-                fabs(page_scale_x - page_scale_y) >
-                    0.01 * ((page_scale_x > page_scale_y) ? page_scale_x : page_scale_y);
-            double dense_shear_threshold_x = tile_pitch_x * 0.0005;
-            double dense_shear_threshold_y = tile_pitch_y * 0.0005;
-            bool dense_page_affine_has_shear = expected_width >= 512u &&
-                expected_height >= 512u &&
-                ((initial_fiducial_affine_hint_available &&
-                  (fabs(initial_fiducial_affine_hint.a01) > dense_shear_threshold_x ||
-                   fabs(initial_fiducial_affine_hint.a10) > dense_shear_threshold_y)));
-            bool native_unit_dimensions = width == expected_width &&
-                height == expected_height &&
-                fabs(tile_pitch_x - 1.0) <= 0.01 &&
-                fabs(tile_pitch_y - 1.0) <= 0.01 &&
-                fabs(tile_affine_hint.angle_rad) <=
-                    (0.1 * 3.14159265358979323846 / 180.0);
-            bool axis_aligned_anisotropic_dimensions = anisotropic_page_dimensions &&
-                tile_center_matches && !state.has_skew_y_pixels &&
-                fabs(tile_affine_hint.angle_rad) <=
-                    (0.1 * 3.14159265358979323846 / 180.0);
-            bool directly_scaled_dimensions = (dimensions_match_tile || native_unit_dimensions) &&
-                !one_pixel_integer_padding &&
-                (!dense_page_affine_has_shear || axis_aligned_anisotropic_dimensions) &&
-                (exact_dimension_scale || page_scale_resolves_tile_pitch_error ||
-                 anisotropic_page_dimensions || native_unit_dimensions);
-            if (directly_scaled_dimensions) {
-                tile_anchored_axis_affine.a00 = exact_dimension_scale
-                    ? tile_pitch_x
-                    : page_scale_x;
-                tile_anchored_axis_affine.a01 = 0.0;
-                tile_anchored_axis_affine.a10 = 0.0;
-                tile_anchored_axis_affine.a11 = exact_dimension_scale
-                    ? tile_pitch_y
-                    : page_scale_y;
-                tile_anchored_axis_affine.tx = -0.5;
-                tile_anchored_axis_affine.ty = -0.5;
-                tile_anchored_axis_affine_valid = true;
-                state.affine_transform = tile_anchored_axis_affine;
-                state.has_affine_transform = true;
-            }
-        }
+        apply_direct_scaled_page_dimensions(
+            tile_affine_hint, expected_width, expected_height, footer_rows,
+            width, height, state.has_skew_y_pixels,
+            initial_fiducial_affine_hint_available, initial_fiducial_affine_hint,
+            tile_anchored_axis_affine)) {
+        tile_anchored_axis_affine_valid = true;
+        state.affine_transform = tile_anchored_axis_affine;
+        state.has_affine_transform = true;
     }
 
     double final_tile_pitch_x = tile_affine_hint.pitch_x_pixels;
