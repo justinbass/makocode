@@ -1,12 +1,10 @@
 # MakoCode🐾
 
-A standard for dense color barcodes, designed for long-term archiving on paper or film. The C++17 implementation is self-contained and links no external codec libraries; its LZMA codec sources are included in the repository.
-
-Stubborn and dense as a Shiba, with no fluff. Lovingly named after my Shiba Inu, Mako 🐕, and about as silly as him.
+A standard for dense color barcodes, designed for long-term archiving on paper or film. Stubborn and dense as a Shiba, with no fluff. Lovingly named after my Shiba Inu, Mako 🐕, and about as silly as him. Written entirely in C++ (Codex++).
 
 ## Sample Barcodes
 
-The payload `makocode` encoded by regression fixtures 0001–0004 with metadata and no fiducials. The MA KO CO DE marker uses the fixed endpoint colors for each palette. Fixture 0000 remains the separate compact, marker-free q2 case. Each sample PNG is a preview linked to the copied PPM output:
+Sample small and large payloads. Note the MA KO CO DE nibbles, which form a friendly fiducial.
 
 <table>
   <tr><th>Payload</th><th>2 colors</th><th>4 colors</th><th>5 colors</th><th>8 colors</th></tr>
