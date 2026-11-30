@@ -3574,26 +3574,13 @@ static int MY_FAST_CALL LzmaDec_DecodeReal(CLzmaDec *p, SizeT limit, const Byte 
         processedPos += curLen;
 
         len -= curLen;
-        if (pos + curLen <= dicBufSize)
-        {
-          Byte *dest = dic + dicPos;
-          ptrdiff_t src = (ptrdiff_t)pos - (ptrdiff_t)dicPos;
-          const Byte *lim = dest + curLen;
-          dicPos += curLen;
-          do
-            *(dest) = (Byte)*(dest + src);
-          while (++dest != lim);
-        }
-        else
-        {
-          do
-          {
-            dic[dicPos++] = dic[pos];
-            if (++pos == dicBufSize)
-              pos = 0;
-          }
-          while (--curLen != 0);
-        }
+        Byte *dest = dic + dicPos;
+        ptrdiff_t src = (ptrdiff_t)pos - (ptrdiff_t)dicPos;
+        const Byte *lim = dest + curLen;
+        dicPos += curLen;
+        do
+          *(dest) = (Byte)*(dest + src);
+        while (++dest != lim);
       }
     }
   }
@@ -11681,9 +11668,6 @@ namespace MetadataTile {
                     AffineParams local_affine = fast_affine;
                     local_affine.angle_rad +=
                         (double)angle_step * coarse_angle_step;
-                    if (fabs(local_affine.angle_rad) >
-                        max_abs_angle_degrees *
-                            (3.14159265358979323846 / 180.0)) continue;
                     Values local_values;
                     ByteBuffer local_palette_text;
                     double local_border_mismatch = 1.0;
@@ -11999,116 +11983,6 @@ namespace MetadataTile {
             }
         }
 
-        if (!compact_image_search && sample_scaled_cells &&
-            data_height_pixels == height_pixels &&
-            fabs(image_aspect - 1.0) <= 0.02) {
-            u64 logical_side = (u64)floor(
-                sqrt((double)width_pixels * (double)height_pixels) / 2.7 + 0.5);
-            if (logical_side >= TILE_SIDE && logical_side < width_pixels &&
-                logical_side < height_pixels) {
-                const double center_offsets[] = {0.0, -0.5, 0.5};
-                for (u32 center_offset = 0u;
-                     center_offset < sizeof(center_offsets) / sizeof(center_offsets[0]);
-                     ++center_offset) {
-                    AffineParams centered_point_affine = {};
-                    centered_point_affine.center_x =
-                        ((double)width_pixels - 1.0) * 0.5 +
-                        center_offsets[center_offset];
-                    centered_point_affine.center_y =
-                        ((double)height_pixels - 1.0) * 0.5 +
-                        center_offsets[center_offset];
-                    centered_point_affine.pitch_x_pixels =
-                        (double)width_pixels / (double)logical_side;
-                    centered_point_affine.pitch_y_pixels =
-                        (double)height_pixels / (double)logical_side;
-                    centered_point_affine.pitch_pixels =
-                        0.5 * (centered_point_affine.pitch_x_pixels +
-                               centered_point_affine.pitch_y_pixels);
-                    if (!could_match_tile_tag(centered_point_affine, false)) continue;
-                    u64 candidate_tag = 0u;
-                    bool candidate_inverted = false;
-                    double candidate_confidence = 0.0;
-                    if (!match_tile_tag_affine(pixel_data_rgb, width_pixels,
-                                               height_pixels, data_height_pixels,
-                                               centered_point_affine, candidate_tag,
-                                               candidate_inverted, candidate_confidence,
-                                               true, false, false) ||
-                        candidate_confidence < 0.55) continue;
-                    Values candidate_values;
-                    ByteBuffer candidate_palette_text;
-                    if (!decode_tile_affine(pixel_data_rgb, width_pixels,
-                                            height_pixels, data_height_pixels,
-                                            centered_point_affine, candidate_values,
-                                            candidate_palette_text, 0, false) ||
-                        !affine_metadata_plausible(candidate_values) ||
-                        !affine_page_geometry_matches(candidate_values,
-                                                      centered_point_affine)) continue;
-                    out_values = candidate_values;
-                    byte_buffer_move(out_palette_text, candidate_palette_text);
-                    if (found_affine_out) *found_affine_out = centered_point_affine;
-                    return true;
-                }
-            }
-        }
-
-        // A stretched scan can preserve the centered tile while using a different
-        // horizontal and vertical pitch. Try that exact page-extent estimate before
-        // the equal-pitch search grids below.
-        if (!compact_image_search && sample_scaled_cells) {
-            u64 logical_width_candidates[2] = {0u, 0u};
-            u64 logical_height_candidates[2] = {0u, 0u};
-            if (logical_page_width_guess > 0u && logical_page_height_guess > 0u) {
-                logical_width_candidates[1] = logical_page_width_guess;
-                logical_height_candidates[1] = logical_page_height_guess;
-            }
-            double geometric_side_value =
-                sqrt((double)width_pixels * (double)data_height_pixels) / 2.5;
-            if (geometric_side_value >= (double)TILE_SIDE &&
-                geometric_side_value <= 4294967295.0) {
-                u64 geometric_side = (u64)floor(geometric_side_value + 0.5);
-                logical_width_candidates[0] = geometric_side;
-                logical_height_candidates[0] = geometric_side;
-            }
-            const int side_offsets[] = {0, -1, 1, -2, 2};
-            const double center_offsets[] = {0.0, -0.25, 0.25, -0.5, 0.5};
-            for (u32 side_guess_index = 0u;
-                 side_guess_index < 2u;
-                 ++side_guess_index) {
-                if (!logical_width_candidates[side_guess_index] ||
-                    !logical_height_candidates[side_guess_index]) continue;
-                for (u32 side_offset_index = 0u;
-                     side_offset_index < sizeof(side_offsets) / sizeof(side_offsets[0]);
-                     ++side_offset_index) {
-                    i64 logical_width = (i64)logical_width_candidates[side_guess_index] +
-                                        side_offsets[side_offset_index];
-                    i64 logical_height = (i64)logical_height_candidates[side_guess_index] +
-                                         side_offsets[side_offset_index];
-                    if (logical_width < (i64)TILE_SIDE ||
-                        logical_height < (i64)TILE_SIDE) continue;
-                    double pitch_x = (double)width_pixels / (double)logical_width;
-                    double pitch_y = (double)data_height_pixels / (double)logical_height;
-                    if (pitch_x < pitch_min || pitch_x > pitch_max ||
-                        pitch_y < pitch_min || pitch_y > pitch_max ||
-                        fabs(pitch_x - pitch_y) <= 0.03) continue;
-                    for (u32 center_y_index = 0u;
-                         center_y_index < sizeof(center_offsets) / sizeof(center_offsets[0]);
-                         ++center_y_index) {
-                        for (u32 center_x_index = 0u;
-                             center_x_index < sizeof(center_offsets) / sizeof(center_offsets[0]);
-                             ++center_x_index) {
-                            AffineParams affine = {};
-                            affine.center_x = base_center_x + center_offsets[center_x_index];
-                            affine.center_y = base_center_y + center_offsets[center_y_index];
-                            affine.pitch_x_pixels = pitch_x;
-                            affine.pitch_y_pixels = pitch_y;
-                            affine.pitch_pixels = 0.5 * (pitch_x + pitch_y);
-                            if (try_fast_affine(affine)) return true;
-                        }
-                    }
-                }
-            }
-        }
-
         if (!compact_image_search && data_height_pixels == height_pixels &&
             fabs((double)width_pixels / (double)height_pixels - 1.0) <= 0.02) {
             AffineParams native_page_affine = {};
@@ -12129,9 +12003,7 @@ namespace MetadataTile {
             if (pitch_span > 0.30) pitch_span = 0.30;
             const double pitch_step = 0.005;
             int pitch_steps = (int)ceil(pitch_span / pitch_step);
-            double angle_limit = max_abs_angle_degrees < 2.0
-                                     ? max_abs_angle_degrees
-                                     : 2.0;
+            double angle_limit = 2.0;
             int angle_steps = (int)ceil(angle_limit / 0.25);
             for (int pitch_offset_step = 0;
                  pitch_offset_step <= pitch_steps;

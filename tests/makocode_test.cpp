@@ -12447,6 +12447,237 @@ static std::vector<TestCase> build_cases() {
         require(footer_lookup_glyph('\x7f') == 0,
                 id + ": unsupported DEL byte returned a glyph");
     }});
+    cases.push_back({"0420_normalize_angle_wraps_negative_boundary","Angle normalization wraps values below the negative boundary",[](const fs::path&){
+        const std::string id = "0420_normalize_angle_wraps_negative_boundary";
+        require(makocode::image::normalize_angle(-181.0) == 179.0,
+                id + ": angle below -180 degrees was not wrapped");
+    }});
+    cases.push_back({"0421_zero_size_allocation_skips_platform_allocator","Zero-sized internal allocation does not call the platform allocator",[](const fs::path&){
+        const std::string id = "0421_zero_size_allocation_skips_platform_allocator";
+        platform_allocation_sizes.clear();
+        minify_allocation_count = 0ul;
+        record_platform_allocation_sizes = true;
+        void* allocation = makocode::MyAlloc(0u);
+        record_platform_allocation_sizes = false;
+        require(allocation == nullptr && platform_allocation_sizes.empty() &&
+                    minify_allocation_count == 0ul,
+                id + ": zero-sized allocation reached the platform allocator");
+    }});
+    cases.push_back({"0422_border_dirt_handles_temporary_allocation_failures","Border dirt cleanup handles temporary allocation failures",[](const fs::path&){
+        const std::string id = "0422_border_dirt_handles_temporary_allocation_failures";
+        const unsigned char original_pixels[49] = {
+            255,255,255,255,255,255,255,
+            255,255,255,255,255,255,255,
+            255,255,255,255,255,255,255,
+            255,255,255,0,255,255,255,
+            255,255,255,255,0,255,255,
+            255,255,255,255,255,255,255,
+            255,255,255,255,255,255,255
+        };
+        for (unsigned long failure_index = 1ul; failure_index <= 2ul; ++failure_index) {
+            unsigned char pixels[49];
+            std::memcpy(pixels, original_pixels, sizeof(pixels));
+            makocode::image::ImageBuffer image = {7u, 7u, pixels};
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = failure_index;
+            bool cleaned = makocode::remove_border_dirt(image, 200u, nullptr, 1u);
+            unsigned long failed_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            require(!cleaned && failed_size >= sizeof(pixels) &&
+                        std::memcmp(pixels, original_pixels, sizeof(pixels)) == 0,
+                    id + ": allocation failure " + std::to_string(failure_index) +
+                        " changed pixels or was not propagated");
+        }
+        minify_allocation_count = 0ul;
+    }});
+    cases.push_back({"0423_find_corners_rejects_invalid_and_missing_corner_inputs","Corner detection rejects invalid images and incomplete corners",[](const fs::path&){
+        const std::string id = "0423_find_corners_rejects_invalid_and_missing_corner_inputs";
+        makocode::image::CornerDetectionConfig config;
+        config.logical_width = 4u;
+        config.logical_height = 4u;
+        auto rejected = [&](const char* label,
+                            makocode::image::ImageBuffer image,
+                            const makocode::image::CornerDetectionConfig& candidate_config) {
+            makocode::image::CornerDetectionResult result;
+            bool accepted = makocode::image::find_corners(image, 128u,
+                                                          candidate_config, result);
+            require(!accepted && !result.valid,
+                    id + ": accepted " + label);
+        };
+        unsigned char dark_pixels[16] = {};
+        rejected("a null pixel buffer", {4u, 4u, nullptr}, config);
+        makocode::image::CornerDetectionConfig no_width = config;
+        no_width.logical_width = 0u;
+        rejected("zero logical width", {4u, 4u, dark_pixels}, no_width);
+        makocode::image::CornerDetectionConfig no_height = config;
+        no_height.logical_height = 0u;
+        rejected("zero logical height", {4u, 4u, dark_pixels}, no_height);
+
+        const unsigned char missing_top_left[16] = {
+            255,255,255,255, 255,255,255,0,
+            255,255,255,255, 255,0,255,0
+        };
+        rejected("a missing top-left corner", {4u, 4u, const_cast<unsigned char*>(missing_top_left)}, config);
+        const unsigned char missing_top_right[16] = {
+            255,255,255,255, 255,255,255,255,
+            255,0,255,255, 0,255,255,255
+        };
+        rejected("a missing top-right corner", {4u, 4u, const_cast<unsigned char*>(missing_top_right)}, config);
+        const unsigned char missing_bottom_left[16] = {
+            255,0,255,0, 255,255,255,0,
+            255,255,255,255, 255,255,255,255
+        };
+        rejected("a missing bottom-left corner", {4u, 4u, const_cast<unsigned char*>(missing_bottom_left)}, config);
+        const unsigned char missing_bottom_right[16] = {
+            0,0,255,255, 255,255,255,255,
+            0,255,255,255, 255,255,255,255
+        };
+        rejected("a missing bottom-right corner", {4u, 4u, const_cast<unsigned char*>(missing_bottom_right)}, config);
+    }});
+    cases.push_back({"0424_lzma_decoder_validates_stream_headers_and_allocation","LZMA decoder validates initialization, properties, and allocation failures",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0424_lzma_decoder_validates_stream_headers_and_allocation";
+        const u8 valid_properties[LZMA_PROPS_SIZE] = {93u, 0u, 0u, 0u, 8u};
+        u8 destination[16] = {};
+        u8 short_stream_storage[5] = {};
+        CLzmaDec decoder = {};
+        decoder.prop.lc = 3u;
+        decoder.prop.lp = 0u;
+        decoder.prop.pb = 2u;
+        decoder.prop.dicSize = (UInt32)1u << 27;
+        std::vector<UInt16> probabilities(12000u);
+        decoder.probs = probabilities.data();
+        decoder.dic = destination;
+        decoder.dicBufSize = sizeof(destination);
+        LzmaDec_Init(&decoder);
+        SizeT source_size = 4u;
+        ELzmaStatus status = LZMA_STATUS_NOT_SPECIFIED;
+        SRes result = LzmaDec_DecodeToDic(&decoder, sizeof(destination),
+                                          short_stream_storage, &source_size, &status);
+        require(result == SZ_OK && source_size == 0u &&
+                    status == LZMA_STATUS_NEEDS_MORE_INPUT,
+                id + ": incomplete range initialization was not reported");
+
+        const u8 invalid_initialization[5] = {1u, 0u, 0u, 0u, 0u};
+        SizeT destination_size = sizeof(destination);
+        source_size = sizeof(invalid_initialization);
+        status = LZMA_STATUS_NOT_SPECIFIED;
+        result = LzmaDecode(destination, &destination_size, invalid_initialization,
+                            &source_size, valid_properties, sizeof(valid_properties),
+                            &status, &g_Alloc);
+        require(result == SZ_ERROR_DATA,
+                id + ": nonzero range initialization was accepted");
+
+        u8 unsupported_properties[LZMA_PROPS_SIZE];
+        std::memcpy(unsupported_properties, valid_properties, sizeof(valid_properties));
+        unsupported_properties[0] = 92u;
+        destination_size = sizeof(destination);
+        source_size = sizeof(invalid_initialization);
+        result = LzmaDecode(destination, &destination_size, invalid_initialization,
+                            &source_size, unsupported_properties,
+                            sizeof(unsupported_properties), &status, &g_Alloc);
+        require(result == SZ_ERROR_UNSUPPORTED,
+                id + ": unsupported properties were accepted");
+
+        ISzAlloc fail_allocator = {
+            +[](void*, size_t) -> void* { return nullptr; },
+            +[](void*, void*) {}
+        };
+        destination_size = sizeof(destination);
+        source_size = sizeof(invalid_initialization);
+        result = LzmaDecode(destination, &destination_size, invalid_initialization,
+                            &source_size, valid_properties, sizeof(valid_properties),
+                            &status, &fail_allocator);
+        require(result == SZ_ERROR_MEM,
+                id + ": probability-table allocation failure was not propagated");
+    }});
+    cases.push_back({"0425_lzma_rejects_undersized_properties_buffer","LZMA encoder rejects an undersized properties buffer",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0425_lzma_rejects_undersized_properties_buffer";
+        CLzmaEncHandle encoder = LzmaEnc_Create(&g_Alloc);
+        require(encoder != nullptr, id + ": encoder allocation failed");
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT properties_size = LZMA_PROPS_SIZE - 1u;
+        SRes result = LzmaEnc_WriteProperties(encoder, properties, &properties_size);
+        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
+        require(result == SZ_ERROR_PARAM && properties_size == LZMA_PROPS_SIZE - 1u,
+                id + ": undersized properties buffer was accepted");
+    }});
+    cases.push_back({"0426_lzma_compression_reports_output_overflow","LZMA compression reports a full output buffer",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0426_lzma_compression_reports_output_overflow";
+        const u8 source[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+        u8 output[1] = {};
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT output_size = sizeof(output);
+        SizeT properties_size = sizeof(properties);
+        SRes result = LzmaCompress(output, &output_size, source, sizeof(source),
+                                   properties, &properties_size, 0);
+        require(result == SZ_ERROR_OUTPUT_EOF,
+                id + ": output buffer exhaustion was not reported");
+    }});
+    cases.push_back({"0427_lzma_rejects_unsupported_properties","LZMA decoder rejects unsupported properties",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0427_lzma_rejects_unsupported_properties";
+        const u8 unsupported_properties[LZMA_PROPS_SIZE] = {92u, 0u, 0u, 0u, 8u};
+        const u8 input[5] = {1u, 0u, 0u, 0u, 0u};
+        u8 output[8] = {};
+        SizeT output_size = sizeof(output);
+        SizeT input_size = sizeof(input);
+        ELzmaStatus status = LZMA_STATUS_NOT_SPECIFIED;
+        SRes result = LzmaDecode(output, &output_size, input, &input_size,
+                                 unsupported_properties, sizeof(unsupported_properties),
+                                 &status, &g_Alloc);
+        require(result == SZ_ERROR_UNSUPPORTED,
+                id + ": unsupported property values were accepted");
+    }});
+    cases.push_back({"0428_lzma_compress_propagates_internal_allocation_failures","LZMA compression propagates each internal allocation failure",[](const fs::path&){
+        const std::string id = "0428_lzma_compress_propagates_internal_allocation_failures";
+        const u8 source[] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+        bool reached_last_allocation = false;
+        for (unsigned long failure_index = 2ul; failure_index <= 24ul; ++failure_index) {
+            makocode::ByteBuffer output;
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = failure_index;
+            bool compressed = makocode::lzma_compress(source, sizeof(source), output, true);
+            unsigned long failed_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            minify_allocation_count = 0ul;
+            if (failed_size == 0ul) {
+                require(compressed,
+                        id + ": compression failed after the last allocation point");
+                reached_last_allocation = true;
+                break;
+            }
+            require(!compressed,
+                    id + ": accepted allocation failure at index " +
+                        std::to_string(failure_index));
+        }
+        require(reached_last_allocation, id + ": allocation scan did not terminate");
+    }});
+    cases.push_back({"0429_lzma_decoder_flushes_pending_match_at_limit","LZMA decoder flushes only the pending match bytes that fit",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0429_lzma_decoder_flushes_pending_match_at_limit";
+        u8 dictionary[18];
+        std::memset(dictionary, 0xA5, sizeof(dictionary));
+        dictionary[13] = 0x5Au;
+        CLzmaDec decoder = {};
+        decoder.prop.dicSize = 16u;
+        decoder.dic = dictionary;
+        decoder.dicBufSize = 16u;
+        decoder.dicPos = 14u;
+        decoder.processedPos = 14u;
+        decoder.reps[0] = 1u;
+        decoder.remainLen = 4u;
+        LzmaDec_WriteRem(&decoder, 16u);
+        require(decoder.dicPos == 16u && decoder.processedPos == 16u &&
+                    decoder.remainLen == 2u && decoder.checkDicSize == 16u &&
+                    dictionary[14] == 0x5Au && dictionary[15] == 0x5Au &&
+                    dictionary[16] == 0xA5u && dictionary[17] == 0xA5u,
+                id + ": pending match state or dictionary boundary changed");
+    }});
     return cases;
 }
 
