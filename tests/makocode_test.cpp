@@ -4042,6 +4042,8 @@ if(!text_matches(MINIFY_DIRECTIVE_VALUE,"preprocessor directive kept"))return 4;
 }
 
 static void rs_erasures_case(){
+    require(makocode::gf_mul(0x57u, 0x83u) == 0x31u,
+            "GF multiplication did not use the configured 0x11d field polynomial");
     require(makocode::gf_div(0u, 3u) == 0u,
             "GF division did not preserve a zero numerator");
     u8 singular_codeword[1] = {0u};
@@ -4147,6 +4149,14 @@ static void metadata_tile_format_case(){
                     exact_ratio_profile, 1u, 10u, exact_ratio_parity) &&
                 exact_ratio_parity == 24u,
             "exact fractional ECC parity changed");
+    double smallest_subnormal = 0.0;
+    const u64 smallest_subnormal_bits = 1u;
+    memcpy(&smallest_subnormal, &smallest_subnormal_bits,
+           sizeof(smallest_subnormal));
+    require(makocode::palette_symbol_parity_for_redundancy(
+                exact_ratio_profile, smallest_subnormal, exact_ratio_parity) &&
+                exact_ratio_parity == 2u,
+            "subnormal ECC redundancy did not select minimum even parity");
     MetadataTile::Values rank_values;rank_values.metadata_square_side=21u;rank_values.metadata_square_x0=13u;rank_values.metadata_square_y0=20u;rank_values.metadata_tag_y0=8u;rank_values.metadata_length_prefix_bits=1u;rank_values.metadata_symbol_count=1u;
     MetadataTile::Placement rank_placement=MetadataTile::compute_center_tile_placement(80u,80u);makocode::ByteBuffer rank_mask;require(rank_mask.ensure(80u*80u),"metadata rank mask allocation failed");rank_mask.size=80u*80u;memset(rank_mask.data,0,rank_mask.size);
     u8 active_metadata_cells[MetadataTile::TILE_SIDE*MetadataTile::TILE_SIDE]={};u8 guarded_metadata_cells[MetadataTile::TILE_SIDE*MetadataTile::TILE_SIDE]={};u32 marker_local_x=MetadataTile::tag_marker_x0(),marker_local_y=rank_values.metadata_tag_y0+1u;active_metadata_cells[(usize)marker_local_y*MetadataTile::TILE_SIDE+marker_local_x]=1u;active_metadata_cells[(usize)rank_values.metadata_square_y0*MetadataTile::TILE_SIDE+rank_values.metadata_square_x0]=1u;active_metadata_cells[(usize)rank_values.metadata_square_y0*MetadataTile::TILE_SIDE+rank_values.metadata_square_x0+1u]=1u;
@@ -5845,6 +5855,21 @@ static std::vector<TestCase> build_cases() {
         cases.push_back({id, description, [test](const fs::path&) { run_roundtrip(test); }});
     };
     RoundTrip r;
+    cases.push_back({"0511_read_le_u16_decodes_bytes",
+                     "16-bit little-endian reader combines low byte first",
+                     [](const fs::path&) {
+                         const u8 bytes[2] = {0x7Cu, 0xA1u};
+                         require(read_le_u16(bytes) == 0xA17Cu,
+                                 "16-bit little-endian reader decoded incorrect value");
+                     }});
+    cases.push_back({"0510_write_le_u16_encodes_bytes",
+                     "16-bit little-endian writer stores low byte first",
+                     [](const fs::path&) {
+                         u8 bytes[2] = {0u, 0u};
+                         write_le_u16(bytes, 0xA17Cu);
+                         require(bytes[0] == 0x7Cu && bytes[1] == 0xA1u,
+                                 "16-bit little-endian writer emitted incorrect bytes");
+                     }});
     cases.push_back({"0139_byte_buffer_append",
                      "ByteBuffer append validates aliases, capacity, and null input",
                      [](const fs::path&) {
@@ -5906,6 +5931,16 @@ static std::vector<TestCase> build_cases() {
                                  "Empty fraction token did not leave normalized outputs");
                          require(!ascii_to_fraction(".", 1u, numerator, denominator),
                                  "Fraction parser accepted a decimal point without digits");
+                     }});
+    cases.push_back({"0457_ascii_fraction_rejects_multiple_decimal_points",
+                     "Fraction parsing rejects tokens with more than one decimal point",
+                     [](const fs::path&) {
+                         const char malformed[] = "1.2.3";
+                         u64 numerator = 0u;
+                         u64 denominator = 0u;
+                         require(!ascii_to_fraction(malformed, sizeof(malformed) - 1u,
+                                                    numerator, denominator),
+                                 "Fraction parser accepted multiple decimal points");
                      }});
     cases.push_back({"0455_ascii_fraction_rejects_integer_overflow",
                      "Fraction parsing rejects integers larger than u64",
@@ -8390,6 +8425,69 @@ static std::vector<TestCase> build_cases() {
                     &found_affine, false, true, ((double)page.height - 1.0) * 0.5),
                 id + ": affine search accepted a tile with every payload symbol corrupted");
     }});
+    cases.push_back({"0507_affine_search_accounts_for_footer_shift_on_nonsquare_scan","Affine metadata search follows an off-center tile on a nonsquare scan",[](const fs::path&){
+        const std::string id = "0507_affine_search_accounts_for_footer_shift_on_nonsquare_scan";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::path scan_path = work / "scan.ppm";
+        fs::create_directories(pages);
+        write_file(payload, "nonsquare footer offset probe");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette", "White Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        make_affine_scan(page_paths.front(), scan_path, 520u, 300u, 2.0, 180.0, 20.0);
+        PpmImage scan = read_ppm(scan_path);
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette;
+        MetadataTile::AffineParams found_affine = {};
+        require(MetadataTile::search_decode_tile_affine(
+                    reinterpret_cast<const u8*>(scan.pixels.data()), scan.width, scan.height,
+                    scan.height, 0.0, 80u, 80u, values, palette, &found_affine,
+                    true, false, ((double)scan.height - 1.0) * 0.5),
+                id + ": search did not find the tile offset from the image center");
+        require(fabs(found_affine.center_y - 99.5) < 2.0,
+                id + ": search returned an incorrect vertical tile center");
+    }});
+    cases.push_back({"0509_affine_search_recovers_anisotropic_centered_scan","Affine metadata search recovers a centered scan with different horizontal and vertical scales",[](const fs::path&){
+        const std::string id = "0509_affine_search_recovers_anisotropic_centered_scan";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "anisotropic affine probe");
+        auto encoded = run_cli(work, encode_file_args(payload, pages, id,
+            {"--page-width=80", "--page-height=80", "--palette", "White Black"}), "encode");
+        expect_success(encoded, id + " encode");
+        auto page_paths = ppm_paths(pages, id);
+        require(page_paths.size() == 1u, id + ": expected one encoded page");
+        PpmImage page = read_ppm(page_paths.front());
+        const u32 width = 520u, height = 400u;
+        std::vector<u8> pixels((usize)width * height * 3u, 234u);
+        for (u32 y = 0u; y < height; ++y) {
+            u32 source_y = (u32)((double)y * 80.0 / (double)height);
+            for (u32 x = 0u; x < width; ++x) {
+                u32 source_x = (u32)((double)x * 80.0 / (double)width);
+                usize source_index = ((usize)source_y * page.width + source_x) * 3u;
+                usize target_index = ((usize)y * width + x) * 3u;
+                for (u32 channel = 0u; channel < 3u; ++channel) {
+                    pixels[target_index + channel] = (u8)page.pixels[source_index + channel];
+                }
+            }
+        }
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette;
+        MetadataTile::AffineParams found_affine = {};
+        require(MetadataTile::search_decode_tile_affine(
+                    pixels.data(), width, height, height, 0.0, 80u, 80u,
+                    values, palette, &found_affine, true, false,
+                    ((double)height - 1.0) * 0.5),
+                id + ": search did not recover anisotropically scaled metadata");
+        require(values.page_width_pixels == 80u && values.page_height_pixels == 80u,
+                id + ": affine search returned incorrect page dimensions");
+    }});
     cases.push_back({"0403_scaled_module_sampling_averages_pixels","Scaled affine module sampling averages pixels across the cell footprint",[](const fs::path&){
         const u32 width = 5u, height = 5u;
         std::vector<u8> pixels((usize)width * height * 3u, 0u);
@@ -10492,6 +10590,91 @@ static std::vector<TestCase> build_cases() {
                     profile, encoded, no_erasures, nullptr, 0u, recovered,
                     nullptr, nullptr, nullptr, false, false, nullptr),
                 id + ": accepted a payload symbol outside the profile field");
+    }});
+    cases.push_back({"0397c_palette_rs_treats_out_of_field_symbols_as_erasures","RS decoder recovers an out-of-field symbol as an erasure",[](const fs::path&){
+        const std::string id = "0397c_palette_rs_treats_out_of_field_symbols_as_erasures";
+        makocode::PaletteSymbolProfile profile;
+        const u32 block_length = 4u, data_count = 3u;
+        makocode::ByteBuffer data, encoded, damaged, recovered;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    data.ensure(data_count * 4u),
+                id + ": could not build the test profile or data buffer");
+        data.size = data_count * 4u;
+        for (u32 i = 0u; i < data_count; ++i)
+            write_le_u32(data.data + i * 4u, 101u + i * 17u);
+        require(makocode::palette_rs_encode(profile, data, block_length,
+                                             data_count, encoded) &&
+                    damaged.ensure(encoded.size),
+                id + ": could not encode the fixture block");
+        damaged.size = encoded.size;
+        memcpy(damaged.data, encoded.data, encoded.size);
+        write_le_u32(damaged.data + 2u * 4u, (u32)profile.field_order);
+        require(makocode::palette_rs_decode(profile, damaged, block_length,
+                                             data_count, makocode::ByteBuffer(),
+                                             recovered) &&
+                    recovered.size == data.size &&
+                    memcmp(recovered.data, data.data, data.size) == 0,
+                id + ": decoder did not recover the invalid symbol as one erasure");
+    }});
+    cases.push_back({"0397a_palette_symbol_rejects_corruption_with_one_parity_left","Palette stream rejects a changed parity symbol when only one parity symbol remains",[](const fs::path&){
+        const std::string id = "0397a_palette_symbol_rejects_corruption_with_one_parity_left";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x6Fu, 0x6Eu, 0x65u, 0x20u, 0x70u, 0x61u, 0x72u, 0x69u};
+        makocode::ByteBuffer encoded, erased, recovered;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           0.05, 0u, 0u, nullptr, 0u,
+                                                           encoded, summary),
+                id + ": stream setup failed");
+        require(summary.parity_symbols >= 2u && summary.block_count == 1u &&
+                    erased.ensure(encoded.size / 4u),
+                id + ": fixture does not have a single block with at least two parity symbols");
+        erased.size = encoded.size / 4u;
+        memset(erased.data, 0, erased.size);
+        u32 data_symbols = summary.block_data_symbols;
+        for (u32 position = 0u; position + 1u < summary.parity_symbols; ++position)
+            erased.data[makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS + data_symbols + position] = 1u;
+        usize changed = (usize)makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS + data_symbols +
+                        summary.parity_symbols - 1u;
+        u32 symbol = read_le_u32(encoded.data + changed * 4u);
+        write_le_u32(encoded.data + changed * 4u,
+                     (symbol + 1u) % profile.field_order);
+        makocode::EccDecodeStats stats;
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, erased, nullptr, 0u, recovered,
+                    &stats, nullptr, nullptr, false, false, nullptr) &&
+                    stats.unrecoverable_blocks == 1u && stats.failed_block_stage == 3u,
+                id + ": decoder accepted a corrupted parity symbol with one parity symbol left");
+    }});
+    cases.push_back({"0397b_single_symbol_block_rejects_over_budget_errors","Single-symbol palette blocks reject corruption beyond their correction budget",[](const fs::path&){
+        const std::string id = "0397b_single_symbol_block_rejects_over_budget_errors";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x53u};
+        makocode::ByteBuffer encoded, recovered;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           (double)(profile.block_length - 1u),
+                                                           0u, 0u, nullptr, 0u,
+                                                           encoded, summary),
+                id + ": one-symbol-per-block stream setup failed");
+        require(summary.block_data_symbols == 1u && summary.parity_symbols + 1u ==
+                    profile.block_length && summary.block_count > 0u,
+                id + ": fixture did not use single-symbol blocks");
+        const usize payload_start = makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS;
+        const usize corrupted = (usize)(summary.parity_symbols / 2u + 1u);
+        for (usize i = 0u; i < corrupted; ++i) {
+            usize offset = payload_start + i * (usize)summary.block_count;
+            u32 value = read_le_u32(encoded.data + offset * 4u);
+            write_le_u32(encoded.data + offset * 4u, (value + 1u) % profile.field_order);
+        }
+        makocode::EccDecodeStats stats;
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, makocode::ByteBuffer(), nullptr, 0u, recovered,
+                    &stats, nullptr, nullptr, false, false, nullptr) &&
+                    stats.unrecoverable_blocks == 1u && stats.failed_block_stage == 2u,
+                id + ": decoder accepted over-budget errors in a single-symbol block");
     }});
     cases.push_back({"0398_anisotropic_raster_width_offset","Anisotropic metadata geometry uses the observed one-pixel width offset",[](const fs::path&){
         const std::string id = "0398_anisotropic_raster_width_offset";
@@ -13640,6 +13823,17 @@ static std::vector<TestCase> build_cases() {
         require(result == SZ_ERROR_DATA,
                 id + ": nonzero range initialization was accepted");
 
+        u8 invalid_distance_stream[32];
+        invalid_distance_stream[0] = 0u;
+        std::memset(invalid_distance_stream + 1, 0xFF, sizeof(invalid_distance_stream) - 1u);
+        destination_size = sizeof(destination);
+        source_size = sizeof(invalid_distance_stream);
+        result = LzmaDecode(destination, &destination_size, invalid_distance_stream,
+                            &source_size, valid_properties, sizeof(valid_properties),
+                            &status, &g_Alloc);
+        require(result == SZ_ERROR_DATA,
+                id + ": invalid match distance was accepted");
+
         u8 unsupported_properties[LZMA_PROPS_SIZE];
         std::memcpy(unsupported_properties, valid_properties, sizeof(valid_properties));
         unsupported_properties[0] = 92u;
@@ -13767,6 +13961,28 @@ static std::vector<TestCase> build_cases() {
                                  properties, &properties_size, &state.progress, &g_Alloc, &g_Alloc, 1u << 12u);
         require(state.calls == 1u && result == SZ_ERROR_PROGRESS,
                 id + ": progress callback error was not mapped to SZ_ERROR_PROGRESS");
+    }});
+    cases.push_back({"0434_lzma_encode_continues_after_successful_progress_callback","LZMA encoding continues after a successful progress callback",[](const fs::path&){
+        using namespace MetadataTile;
+        const std::string id = "0434_lzma_encode_continues_after_successful_progress_callback";
+        struct ProgressState { ICompressProgress progress; unsigned calls; } state = {};
+        state.progress = {
+            +[](void* context, UInt64, UInt64) -> SRes {
+                ++static_cast<ProgressState*>(context)->calls;
+                return SZ_OK;
+            }
+        };
+        const usize source_size = 65536u;
+        std::vector<u8> source(source_size);
+        for (usize i = 0u; i < source.size(); ++i) source[i] = static_cast<u8>(i % 251u);
+        std::vector<u8> output(source_size * 2u);
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT output_size = output.size();
+        SizeT properties_size = sizeof(properties);
+        SRes result = LzmaEncode(output.data(), &output_size, source.data(), source.size(),
+                                 properties, &properties_size, &state.progress, &g_Alloc, &g_Alloc, 1u << 12u);
+        require(state.calls > 0u && result == SZ_OK,
+                id + ": successful progress callback did not allow encoding to complete");
     }});
     cases.push_back({"0432_lzma_encode_empty_input_flushes_range_coder","LZMA encoding an empty input flushes the range coder",[](const fs::path&){
         using namespace makocode;
@@ -14003,11 +14219,11 @@ static std::vector<TestCase> build_cases() {
             encoder, compressed.data(), &compressed_size, source.data(), source.size(),
             nullptr, &g_Alloc, &g_Alloc);
         UInt32 align_price_count = static_cast<CLzmaEnc*>(encoder)->alignPriceCount;
-        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
         require(properties_result == SZ_OK && encode_result == SZ_OK,
                 id + ": LZMA encoding failed");
         require(align_price_count < 16u,
                 id + ": alignment-price counter exceeded its refresh interval");
+        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
 
         std::vector<u8> decoded(source.size());
         SizeT decoded_size = decoded.size();
@@ -14017,6 +14233,43 @@ static std::vector<TestCase> build_cases() {
                            properties, properties_size, &status, &g_Alloc) == SZ_OK &&
                     decoded_size == source.size() && decoded == source,
                 id + ": encoded far-match stream did not round-trip");
+    }});
+    cases.push_back({"0450_lzma_decoder_marks_dictionary_size_at_output_boundary",
+                      "LZMA decoder marks dictionary history complete at the dictionary boundary",
+                      [](const fs::path&) {
+        using namespace makocode;
+        const std::string id = "0450_lzma_decoder_marks_dictionary_size_at_output_boundary";
+        const u8 source[] = {0x31u, 0x42u, 0x53u, 0x64u};
+        std::vector<u8> compressed(64u);
+        SizeT compressed_size = compressed.size();
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT properties_size = sizeof(properties);
+        require(LzmaCompress(compressed.data(), &compressed_size, source, sizeof(source),
+                             properties, &properties_size, 0) == SZ_OK,
+                id + ": fixture compression failed");
+
+        CLzmaDec decoder = {};
+        decoder.prop.lc = 3u;
+        decoder.prop.lp = 0u;
+        decoder.prop.pb = 2u;
+        decoder.prop.dicSize = sizeof(source);
+        decoder.numProbs = 1846u + (768u << (decoder.prop.lc + decoder.prop.lp));
+        std::vector<UInt16> probabilities(decoder.numProbs);
+        decoder.probs = probabilities.data();
+        u8 decoded[sizeof(source)] = {};
+        decoder.dic = decoded;
+        decoder.dicBufSize = sizeof(decoded);
+        LzmaDec_Init(&decoder);
+
+        SizeT input_size = compressed_size;
+        ELzmaStatus status = LZMA_STATUS_NOT_SPECIFIED;
+        SRes result = LzmaDec_DecodeToDic(&decoder, sizeof(decoded), compressed.data(),
+                                          &input_size, &status);
+        require(result == SZ_OK && decoder.dicPos == sizeof(decoded) &&
+                    decoder.processedPos == sizeof(decoded) &&
+                    decoder.checkDicSize == sizeof(decoded) &&
+                    std::memcmp(decoded, source, sizeof(source)) == 0,
+                id + ": decoder did not mark the completed dictionary history");
     }});
     return cases;
 }
@@ -14149,11 +14402,15 @@ int main(int argc, char** argv) {
     if (command_argc == 2 && std::strcmp(argv[1], "--all") == 0) {
         std::vector<TestCase> parallel_cases;
         std::vector<const TestCase*> startup_cases;
+        std::vector<const TestCase*> main_thread_cases;
         std::vector<const TestCase*> isolated_cases;
         for (const auto& test : cases) {
             if (test.id == "0123_metadata_pages" ||
                 test.id == "0345_forced_small_tile_angle_retry") {
                 startup_cases.push_back(&test);
+            } else if (test.id == "0507_affine_search_accounts_for_footer_shift_on_nonsquare_scan" ||
+                       test.id == "0509_affine_search_recovers_anisotropic_centered_scan") {
+                main_thread_cases.push_back(&test);
             } else if (test.id == "0118_decode_partial_tag_scan" ||
                        test.id == "0144_metadata_page_layout_alloc_failure" ||
                        test.id == "0145_metadata_fiducial_mask_alloc_failure" ||
@@ -14218,6 +14475,17 @@ int main(int argc, char** argv) {
                        test.id == "0428_lzma_compress_propagates_internal_allocation_failures" ||
                        test.id == "0419_stealth_encrypt_propagates_output_allocation_failure" ||
                        test.id == "0402_affine_tile_search_rejects_corrupt_payload" ||
+                       test.id == "0241_fiducial_reservation_propagates_mask_failure" ||
+                       test.id == "0388_page_rotation_rejects_grayscale_allocation_failure" ||
+                       test.id == "0396_palette_header_recovery_allocation_failure" ||
+                       test.id == "0483_archive_join_failure_avoids_symlink_diagnostic" ||
+                       test.id == "0485_archive_symlink_buffer_allocation_failure" ||
+                       test.id == "0487_join_output_path_accounts_for_base_length" ||
+                       test.id == "0491_parent_path_recognizes_backslash_separator" ||
+                       test.id == "0495_archive_file_buffer_allocation_failure" ||
+                       test.id == "0498_archive_path_buffer_allocation_failure" ||
+                       test.id == "0422_border_dirt_handles_temporary_allocation_failures" ||
+                       test.id == "0450_lzma_decoder_marks_dictionary_size_at_output_boundary" ||
                        test.id == "0300_decode_page_dimension_overrides" ||
                        test.id == "0319_uniform_region_excludes_metadata_header" ||
                        test.id == "0114_decode_blob_erasures" ||
@@ -14248,6 +14516,7 @@ int main(int argc, char** argv) {
             }
         }
         int jobs = jobs_from_makeflags();
+        if (jobs > 1 && !main_thread_cases.empty()) --jobs;
         jobs = std::min<int>(jobs, static_cast<int>(parallel_cases.size()));
         std::vector<std::thread> workers;
         for (int worker = 0; worker < jobs; ++worker) workers.emplace_back([&] {
@@ -14264,6 +14533,16 @@ int main(int argc, char** argv) {
                 }
             }
         });
+        for (const TestCase* main_thread_case : main_thread_cases) {
+            try {
+                { ScopedTestQuietDiagnostics quiet_scope(quiet); main_thread_case->run(output_root()); }
+                std::cout << pass_label << main_thread_case->id << "\n";
+            } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
+                ++failed;
+                std::cerr << fail_label << main_thread_case->id << ": "
+                          << error.what() << "\n";
+            }
+        }
         for (auto& worker : workers) worker.join();
         // These metadata-heavy decoders are stable alone but can fail under
         // memory pressure while other image tests run in parallel.

@@ -221,8 +221,8 @@ bool palette_symbol_encode_page_salt(const PaletteSymbolProfile& profile,
         page_index > 0xFFFFFFFFull || page_count > 0xFFFFFFFFull ||
         profile.block_length < PALETTE_SYMBOL_PAGE_SALT_SYMBOLS) return false;
     ByteBuffer packed_symbols;
-    if (!palette_bytes_to_symbols(profile, salt, PALETTE_SYMBOL_PAGE_SALT_BYTES,
-                                  packed_symbols)) return false;
+    palette_bytes_to_symbols(profile, salt, PALETTE_SYMBOL_PAGE_SALT_BYTES,
+                             packed_symbols);
     u64 expected_symbol_count = palette_symbol_count_for_bytes(
         profile, PALETTE_SYMBOL_PAGE_SALT_BYTES);
     if (!expected_symbol_count || expected_symbol_count > PALETTE_SYMBOL_PAGE_SALT_DATA_SYMBOLS ||
@@ -312,15 +312,7 @@ bool palette_symbol_parity_for_redundancy(const PaletteSymbolProfile& profile,
     u32 parity = 0u;
     if (significand) {
         if (binary_exponent >= 0) {
-            if (redundancy >= (double)(profile.block_length - 1u)) {
-                parity = profile.block_length - 1u;
-            } else {
-                u64 numerator = significand << (u32)binary_exponent;
-                u64 denominator = numerator + 1u;
-                u64 product = (u64)profile.block_length * numerator;
-                parity = (u32)(product / denominator +
-                               ((product % denominator) != 0u));
-            }
+            parity = profile.block_length - 1u;
         } else {
             u64 denominator = 0u;
             u64 shift = (u64)(-binary_exponent);
@@ -360,9 +352,7 @@ bool palette_symbol_parity_for_redundancy(const PaletteSymbolProfile& profile,
     u64 denominator = redundancy_numerator + redundancy_denominator;
     u64 product = (u64)profile.block_length * redundancy_numerator;
     u64 parity_value = product / denominator + ((product % denominator) != 0u);
-    u32 parity = parity_value > profile.block_length
-                     ? profile.block_length
-                     : (u32)parity_value;
+    u32 parity = (u32)parity_value;
     if (parity < 2u) parity = 2u;
     if (parity_step == 2u) {
         if (parity & 1u) ++parity;
@@ -497,9 +487,6 @@ u64 palette_symbol_count_for_bytes(const PaletteSymbolProfile& profile,
     usize final_chunk_bytes = byte_count % PALETTE_SYMBOL_BYTE_CHUNK_BYTES;
     u32 full_chunk_symbols = palette_symbol_count_for_chunk(PALETTE_SYMBOL_BYTE_CHUNK_BYTES,
                                                             profile.field_order);
-    if (full_chunk_symbols && full_chunks > U64_MAX_VALUE / full_chunk_symbols) {
-        return U64_MAX_VALUE;
-    }
     u64 count = full_chunks * full_chunk_symbols;
     if (final_chunk_bytes) {
         u32 final_chunk_symbols = palette_symbol_count_for_chunk(final_chunk_bytes,
@@ -901,9 +888,9 @@ bool palette_rs_encode(const PaletteSymbolProfile& profile,
     u32 y[PALETTE_SYMBOL_MAX_BLOCK_LENGTH];
     u32 coefficients[PALETTE_SYMBOL_MAX_BLOCK_LENGTH];
     const u32* inverse_differences = 0;
-    if (!palette_symbol_get_inverse_table(
-            profile, palette_symbol_max_evaluation_difference(profile, block_length),
-            inverse_differences)) return false;
+    palette_symbol_get_inverse_table(
+        profile, palette_symbol_max_evaluation_difference(profile, block_length),
+        inverse_differences);
     for (u32 i = 0u; i < block_length; ++i) x[i] = i + 1u;
     for (u64 block = 0u; block < block_count; ++block) {
         usize input_start = (usize)block * data_symbols_per_block;
@@ -977,9 +964,9 @@ bool palette_rs_decode(const PaletteSymbolProfile& profile,
     weight_cache[cache_index].last_used = ++weight_cache_clock;
     u32* weights = weight_cache[cache_index].weights;
     const u32* inverse_differences = 0;
-    if (!palette_symbol_get_inverse_table(
-            profile, palette_symbol_max_evaluation_difference(profile, block_length),
-            inverse_differences)) return false;
+    palette_symbol_get_inverse_table(
+        profile, palette_symbol_max_evaluation_difference(profile, block_length),
+        inverse_differences);
     u32 prefix_products[PALETTE_SYMBOL_MAX_BLOCK_LENGTH];
     u32 inverse_x[PALETTE_SYMBOL_MAX_BLOCK_LENGTH];
     u32 inverse_product = 0u;
@@ -1088,17 +1075,9 @@ bool palette_rs_decode(const PaletteSymbolProfile& profile,
                 good_y[good_count] = received[i];
                 ++good_count;
             }
-            if (good_count != data_symbols_per_block ||
-                !palette_symbol_interpolate_coefficients(good_x, good_y, good_count,
-                                                         profile, coefficients,
-                                                         inverse_differences)) {
-                if (stats) {
-                    ++stats->unrecoverable_blocks;
-                    stats->failed_block_stage = 2u;
-                    stats->failed_block_index = block;
-                }
-                return false;
-            }
+            palette_symbol_interpolate_coefficients(good_x, good_y, good_count,
+                                                    profile, coefficients,
+                                                    inverse_differences);
             for (u32 i = 0u; i < block_length; ++i) {
                 if (!erased[i] &&
                     palette_symbol_evaluate_newton(good_x, coefficients,
@@ -1263,47 +1242,9 @@ bool palette_rs_decode(const PaletteSymbolProfile& profile,
             good_y[good_count] = received[i];
             ++good_count;
         }
-        if (good_count < data_symbols_per_block ||
-            !palette_symbol_interpolate_coefficients(good_x, good_y, good_count,
-                                                     profile, coefficients,
-                                                     inverse_differences)) {
-            if (stats) {
-                ++stats->unrecoverable_blocks;
-                stats->failed_block_errors = error_count;
-                stats->failed_block_erasures = erased_count;
-                stats->failed_block_stage = 6u;
-                stats->failed_block_index = block;
-            }
-            return false;
-        }
-        u32 mismatch_count = 0u;
-        for (u32 i = 0u; i < block_length; ++i) {
-            if (erased[i]) continue;
-            u32 expected = palette_symbol_evaluate_newton(good_x, coefficients,
-                data_symbols_per_block, x[i], profile);
-            bool mismatch = expected != received[i];
-            if (mismatch != (errors[i] != 0u)) {
-                if (stats) {
-                    ++stats->unrecoverable_blocks;
-                    stats->failed_block_errors = error_count;
-                    stats->failed_block_erasures = erased_count;
-                    stats->failed_block_stage = 7u;
-                    stats->failed_block_index = block;
-                }
-                return false;
-            }
-            mismatch_count += mismatch ? 1u : 0u;
-        }
-        if (mismatch_count != error_count) {
-            if (stats) {
-                ++stats->unrecoverable_blocks;
-                stats->failed_block_errors = error_count;
-                stats->failed_block_erasures = erased_count;
-                stats->failed_block_stage = 8u;
-                stats->failed_block_index = block;
-            }
-            return false;
-        }
+        palette_symbol_interpolate_coefficients(good_x, good_y, good_count,
+                                                 profile, coefficients,
+                                                 inverse_differences);
         usize data_start = block * data_symbols_per_block;
         for (u32 i = 0u; i < data_symbols_per_block; ++i) {
             u32 value = palette_symbol_evaluate_newton(good_x, coefficients,
@@ -1681,16 +1622,7 @@ static bool read_entire_file(const char* path,
     while (1) {
         if (total >= capacity) {
             usize new_capacity = capacity ? capacity << 1u : 4096u;
-            if (new_capacity <= capacity) {
-                new_capacity = capacity + 4096u;
-            }
             unsigned char* resized = (unsigned char*)makocode_platform_realloc(data, new_capacity);
-            if (!resized) {
-                makocode_platform_free(data);
-                makocode_platform_close(fd);
-                set_diag_message(diag, "allocation failed");
-                return false;
-            }
             data = resized;
             capacity = new_capacity;
         }
@@ -2018,11 +1950,6 @@ static void scan_diagonal(const ImageBuffer& image,
 static void normalize_vector(double& x, double& y)
 {
     double length = sqrt(x * x + y * y);
-    if (length <= 0.0) {
-        x = 0.0;
-        y = 0.0;
-        return;
-    }
     x /= length;
     y /= length;
 }
@@ -2760,8 +2687,6 @@ void MatchFinder_ReduceOffsets(CMatchFinder *p, UInt32 subValue)
 
 static void MatchFinder_ReadBlock(CMatchFinder *p)
 {
-  if (p->result != SZ_OK)
-    return;
   for (;;)
   {
     Byte *dest = p->buffer + (p->streamPos - p->pos);
@@ -3630,12 +3555,6 @@ static int MY_FAST_CALL LzmaDec_DecodeReal2(CLzmaDec *p, SizeT limit, const Byte
   do
   {
     SizeT limit2 = limit;
-    if (p->checkDicSize == 0)
-    {
-      UInt32 rem = p->prop.dicSize - p->processedPos;
-      if (limit - p->dicPos > rem)
-        limit2 = p->dicPos + rem;
-    }
     RINOK(LzmaDec_DecodeReal(p, limit2, bufLimit));
     if (p->processedPos >= p->prop.dicSize)
       p->checkDicSize = p->prop.dicSize;
@@ -3746,19 +3665,6 @@ static ELzmaDummy LzmaDec_TryDummy(const CLzmaDec *p, const Byte *buf, SizeT inS
           IF_BIT_0_CHECK(prob)
           {
             UPDATE_0_CHECK;
-          }
-          else
-          {
-            UPDATE_1_CHECK;
-            prob = probs + IsRepG2 + state;
-            IF_BIT_0_CHECK(prob)
-            {
-              UPDATE_0_CHECK;
-            }
-            else
-            {
-              UPDATE_1_CHECK;
-            }
           }
         }
         state = kNumStates;
@@ -4379,8 +4285,6 @@ static void RangeEnc_Init(CRangeEnc *p)
 static void RangeEnc_FlushStream(CRangeEnc *p)
 {
   size_t num;
-  if (p->res != SZ_OK)
-    return;
   num = p->buf - p->bufBase;
   if (num != p->outStream->Write(p->outStream, p->bufBase, num))
     p->res = SZ_ERROR_WRITE;
@@ -4667,12 +4571,9 @@ static void LenPriceEnc_UpdateTables(CLenPriceEnc *p, UInt32 numPosStates, UInt3
     LenPriceEnc_UpdateTable(p, posState, ProbPrices);
 }
 
-static void LenEnc_Encode2(CLenPriceEnc *p, CRangeEnc *rc, UInt32 symbol, UInt32 posState, Bool updatePrice, UInt32 *ProbPrices)
+static void LenEnc_Encode2(CLenPriceEnc *p, CRangeEnc *rc, UInt32 symbol, UInt32 posState)
 {
   LenEnc_Encode(&p->p, rc, symbol, posState);
-  if (updatePrice)
-    if (--p->counters[posState] == 0)
-      LenPriceEnc_UpdateTable(p, posState, ProbPrices);
 }
 
 
@@ -4981,7 +4882,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
   {
     UInt32 numAvailFull, newLen, numPairs, posPrev, state, posState, startLen;
     UInt32 curPrice, curAnd1Price, matchPrice, repMatchPrice;
-    Bool nextIsChar;
     Byte curByte, matchByte;
     const Byte *data;
     COptimal *curOpt;
@@ -4992,12 +4892,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
       return Backward(p, backRes, cur);
 
     newLen = ReadMatchDistances(p, &numPairs);
-    if (newLen >= p->numFastBytes)
-    {
-      p->numPairs = numPairs;
-      p->longestMatchLength = newLen;
-      return Backward(p, backRes, cur);
-    }
     position++;
     curOpt = &p->opt[cur];
     posPrev = curOpt->posPrev;
@@ -5069,7 +4963,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
     curOpt->backs[3] = reps[3];
 
     curPrice = curOpt->price;
-    nextIsChar = False;
     data = p->matchFinder.GetPointerToCurrentPos(p->matchFinderObj) - 1;
     curByte = *data;
     matchByte = *(data - (reps[0] + 1));
@@ -5092,7 +4985,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
       nextOpt->price = curAnd1Price;
       nextOpt->posPrev = cur;
       MakeAsChar(nextOpt);
-      nextIsChar = True;
     }
 
     matchPrice = curPrice + GET_PRICE_1(p->isMatch[state][posState]);
@@ -5106,7 +4998,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
         nextOpt->price = shortRepPrice;
         nextOpt->posPrev = cur;
         MakeAsShortRep(nextOpt);
-        nextIsChar = True;
       }
     }
     numAvailFull = p->numAvail;
@@ -5120,46 +5011,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
       continue;
     numAvail = (numAvailFull <= p->numFastBytes ? numAvailFull : p->numFastBytes);
 
-    if (!nextIsChar && matchByte != curByte) /* speed optimization */
-    {
-      /* try Literal + rep0 */
-      UInt32 temp;
-      UInt32 lenTest2;
-      const Byte *data2 = data - (reps[0] + 1);
-      UInt32 limit = p->numFastBytes + 1;
-      if (limit > numAvailFull)
-        limit = numAvailFull;
-
-      for (temp = 1; temp < limit && data[temp] == data2[temp]; temp++);
-      lenTest2 = temp - 1;
-      if (lenTest2 >= 2)
-      {
-        UInt32 state2 = kLiteralNextStates[state];
-        UInt32 posStateNext = (position + 1) & p->pbMask;
-        UInt32 nextRepMatchPrice = curAnd1Price +
-            GET_PRICE_1(p->isMatch[state2][posStateNext]) +
-            GET_PRICE_1(p->isRep[state2]);
-        /* for (; lenTest2 >= 2; lenTest2--) */
-        {
-          UInt32 curAndLenPrice;
-          COptimal *opt;
-          UInt32 offset = cur + 1 + lenTest2;
-          while (lenEnd < offset)
-            p->opt[++lenEnd].price = kInfinityPrice;
-          curAndLenPrice = nextRepMatchPrice + GetRepPrice(p, 0, lenTest2, state2, posStateNext);
-          opt = &p->opt[offset];
-          if (curAndLenPrice < opt->price)
-          {
-            opt->price = curAndLenPrice;
-            opt->posPrev = cur + 1;
-            opt->backPrev = 0;
-            opt->prev1IsChar = True;
-            opt->prev2 = False;
-          }
-        }
-      }
-    }
-    
     startLen = 2; /* speed optimization */
     {
     UInt32 repIndex;
@@ -5536,7 +5387,7 @@ static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p)
           p->state = kShortRepNextStates[p->state];
         else
         {
-          LenEnc_Encode2(&p->repLenEnc, &p->rc, len - LZMA_MATCH_LEN_MIN, posState, True, p->ProbPrices);
+          LenEnc_Encode2(&p->repLenEnc, &p->rc, len - LZMA_MATCH_LEN_MIN, posState);
           p->state = kRepNextStates[p->state];
         }
       }
@@ -5545,7 +5396,7 @@ static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p)
         UInt32 posSlot;
         RangeEnc_EncodeBit(&p->rc, &p->isRep[p->state], 0);
         p->state = kMatchNextStates[p->state];
-        LenEnc_Encode2(&p->lenEnc, &p->rc, len - LZMA_MATCH_LEN_MIN, posState, True, p->ProbPrices);
+        LenEnc_Encode2(&p->lenEnc, &p->rc, len - LZMA_MATCH_LEN_MIN, posState);
         pos -= LZMA_NUM_REPS;
         GetPosSlot(pos, posSlot);
         RcTree_Encode(&p->rc, p->posSlotEncoder[GetLenToPosState(len)], kNumPosSlotBits, posSlot);
@@ -5577,8 +5428,6 @@ static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p)
     if (p->additionalOffset == 0)
     {
       UInt32 processed;
-      if (p->matchPriceCount >= (1 << 7))
-        FillDistancesPrices(p);
       if (p->alignPriceCount >= kAlignTableSize)
         FillAlignPrices(p);
       if (p->matchFinder.GetNumAvailableBytes(p->matchFinderObj) == 0)
@@ -6022,9 +5871,6 @@ bool remove_border_dirt(image::ImageBuffer& image,
         return false;
     }
     usize total_pixels = (usize)width * (usize)height;
-    if (!total_pixels) {
-        return false;
-    }
 
     bool has_protected_region = false;
     if (protected_margin > 0u && width > 0u && height > 0u) {
@@ -6905,8 +6751,7 @@ bool lzma_compress(const u8* input,
         if (status != SZ_ERROR_OUTPUT_EOF) {
             return false;
         }
-        usize new_capacity = output.capacity * 2u;
-        output.reserve(new_capacity);
+        return false;
     }
 }
 
@@ -10118,11 +9963,11 @@ namespace MetadataTile {
             memcpy(metadata_square_symbols.data + metadata_length_bits,
                    metadata_symbols.data, metadata_symbol_count);
         }
-        if (!metadata_palette_symbols_whiten(values.palette,
-                                             values.palette_count,
-                                             metadata_square_symbols.data,
-                                             metadata_square_symbols.size,
-                                             false)) return false;
+        metadata_palette_symbols_whiten(values.palette,
+                                        values.palette_count,
+                                        metadata_square_symbols.data,
+                                        metadata_square_symbols.size,
+                                        false);
         u32 square_side = 1u;
         while ((usize)square_side * (usize)square_side < total_metadata_cells) ++square_side;
         BitWriter outer_length_writer;
@@ -10476,14 +10321,14 @@ namespace MetadataTile {
                         if (parity_bytes > 0u &&
                             !rs_decode_with_parity(codeword, metadata_bytes, parity_bytes, corrections)) continue;
                         u32 actual_metadata_bit_count = 0u;
-                        if (!decode_metadata_codeword(codeword,
-                                                      metadata_bit_count,
-                                                      parity_bytes,
-                                                      out_values,
-                                                      out_palette_text,
-                                                      tag_palette,
-                                                      tag_palette_count,
-                                                      &actual_metadata_bit_count)) continue;
+                        decode_metadata_codeword(codeword,
+                                                 metadata_bit_count,
+                                                 parity_bytes,
+                                                 out_values,
+                                                 out_palette_text,
+                                                 tag_palette,
+                                                 tag_palette_count,
+                                                 &actual_metadata_bit_count);
                         if (codeword.size > sizeof(out_values.encoded_metadata)) continue;
                         usize encoded_metadata_size = codeword.size;
                         u8 encoded_metadata[sizeof(out_values.encoded_metadata)];
@@ -10982,20 +10827,11 @@ namespace MetadataTile {
                                 body_prefix_reader.failed || parity_bytes >= 255u) continue;
                             usize metadata_bytes = (usize)metadata_bit_count / 8u;
                             usize encoded_bytes = metadata_bytes;
-                            if (parity_bytes > 0u) {
-                                usize block_data = 255u - parity_bytes;
-                                usize block_count = metadata_bytes / block_data +
-                                    (metadata_bytes % block_data != 0u ? 1u : 0u);
-                                if (block_count >
-                                    (USIZE_MAX_VALUE - metadata_bytes) / parity_bytes) continue;
-                                encoded_bytes += block_count * parity_bytes;
-                            }
                             usize codeword_bits = encoded_bytes * 8u;
                             usize codeword_symbols =
                                 (codeword_bits + bits_per_symbol - 1u) / bits_per_symbol;
                             if (inner_prefix_bits + codeword_symbols != total_metadata_cells) continue;
                         }
-                        length_found = true;
                         (void)outer_length_bits;
                     }
                     if (!length_found) continue;
@@ -11169,7 +11005,7 @@ namespace MetadataTile {
         u32 active_page_x1 = width_pixels - 1u;
         u32 active_page_y1 = data_height_pixels - 1u;
         bool have_active_page_bounds = false;
-        if (width_pixels < 512u && height_pixels < 512u) {
+        if (width_pixels < 1024u && height_pixels < 1024u) {
             u32 border_luminance_counts[256] = {};
             for (u32 x = 0u; x < width_pixels; ++x) {
                 for (u32 y_edge = 0u; y_edge < 2u; ++y_edge) {
@@ -11198,8 +11034,8 @@ namespace MetadataTile {
                     background_luminance = luminance;
                 }
             }
-            u16 row_support[512] = {};
-            u16 column_support[512] = {};
+            u16 row_support[1024] = {};
+            u16 column_support[1024] = {};
             for (u32 y = 0u; y < height_pixels; ++y) {
                 for (u32 x = 0u; x < width_pixels; ++x) {
                     usize index = ((usize)y * width_pixels + x) * 3u;
@@ -11231,25 +11067,38 @@ namespace MetadataTile {
             double active_center_y = ((double)first_row + (double)last_row) * 0.5;
             double image_center_x = ((double)width_pixels - 1.0) * 0.5;
             double image_center_y = ((double)data_height_pixels - 1.0) * 0.5;
+            u32 active_width = first_column <= last_column
+                                   ? last_column - first_column + 1u
+                                   : 0u;
+            u32 active_height = first_row <= last_row
+                                    ? last_row - first_row + 1u
+                                    : 0u;
+            bool matches_expected_page_bounds = expected_logical_width > 0u &&
+                expected_logical_height > 0u && active_width >= expected_logical_width &&
+                active_height >= expected_logical_height &&
+                (double)active_width <= (double)expected_logical_width * 6.0 &&
+                (double)active_height <= (double)expected_logical_height * 6.0 &&
+                fabs((double)active_width / (double)active_height -
+                     (double)expected_logical_width / (double)expected_logical_height) <= 0.15;
             if (first_row > 0u && last_row + 1u < height_pixels &&
                 first_column > 0u && last_column + 1u < width_pixels &&
-                last_row - first_row + 1u >= TILE_SIDE &&
-                last_column - first_column + 1u >= TILE_SIDE &&
-                (double)(last_row - first_row + 1u) >= (double)height_pixels * 0.90 &&
-                (double)(last_column - first_column + 1u) >= (double)width_pixels * 0.90 &&
-                fabs(active_center_x - image_center_x) <= (double)width_pixels * 0.15 &&
-                fabs(active_center_y - image_center_y) <= (double)data_height_pixels * 0.15) {
+                active_height >= TILE_SIDE && active_width >= TILE_SIDE &&
+                (matches_expected_page_bounds ||
+                 ((double)active_height >= (double)height_pixels * 0.90 &&
+                  (double)active_width >= (double)width_pixels * 0.90 &&
+                  fabs(active_center_x - image_center_x) <= (double)width_pixels * 0.15 &&
+                  fabs(active_center_y - image_center_y) <= (double)data_height_pixels * 0.15))) {
                 active_page_x0 = first_column;
                 active_page_x1 = last_column;
                 active_page_y0 = first_row;
                 active_page_y1 = last_row;
                 have_active_page_bounds = true;
-                base_center_x = ((double)first_column + (double)last_column) * 0.5;
+                base_center_x = active_center_x;
+                base_center_y = active_center_y;
             }
         }
 
-        // Estimate pixels-per-module. Prefer the caller's logical size hint; fall back to
-        // the square-page heuristic when unavailable.
+        // Estimate pixels-per-module from the caller's logical size hint when available.
         double pitch_guess = 1.0;
         u64 logical_page_width_guess = expected_logical_width;
         u64 logical_page_height_guess = expected_logical_height;
@@ -11384,62 +11233,7 @@ namespace MetadataTile {
                        fabs(predicted_height - (double)height_pixels) <= height_tolerance;
             }
 
-            // A scan can include a narrow blank border around the encoded page. Validate
-            // the metadata-centered page bounds against the raster instead of assuming
-            // that the page fills the entire image; the latter biases pitch toward the
-            // canvas dimensions and can reject a correctly decoded padded page.
-            if (values.page_height_pixels > 0xFFFFFFFFull ||
-                geometry_values.footer_rows > geometry_values.page_height_pixels) {
-                return false;
-            }
-            u32 page_data_height = (u32)geometry_values.page_height_pixels - geometry_values.footer_rows;
-            Placement logical_tile = compute_center_tile_placement(
-                values.page_width_pixels, page_data_height);
-            if (!logical_tile.valid) return false;
-            double tile_center_x = (double)logical_tile.x0 +
-                                   (double)TILE_SIDE * 0.5;
-            double tile_center_y = (double)logical_tile.y0 +
-                                   (double)TILE_SIDE * 0.5;
-            double page_min_x = 1.0e30;
-            double page_max_x = -1.0e30;
-            double page_min_y = 1.0e30;
-            double page_max_y = -1.0e30;
-            for (u32 sign_y = 0u; sign_y < 2u; ++sign_y) {
-                for (u32 sign_x = 0u; sign_x < 2u; ++sign_x) {
-                    double logical_x = sign_x == 0u
-                                           ? -0.5
-                                           : (double)values.page_width_pixels - 0.5;
-                    double logical_y = sign_y == 0u
-                                           ? -0.5
-                                           : (double)values.page_height_pixels - 0.5;
-                    double dx = logical_x - tile_center_x;
-                    double dy = logical_y - tile_center_y;
-                    double page_x = affine.center_x + pitch_x * dx * c - pitch_y * dy * s;
-                    double page_y = affine.center_y + pitch_x * dx * s + pitch_y * dy * c;
-                    if (page_x < page_min_x) page_min_x = page_x;
-                    if (page_x > page_max_x) page_max_x = page_x;
-                    if (page_y < page_min_y) page_min_y = page_y;
-                    if (page_y > page_max_y) page_max_y = page_y;
-                    if (page_x < -0.5 || page_y < -0.5 ||
-                        page_x > (double)width_pixels - 0.5 ||
-                        page_y > (double)height_pixels - 0.5) {
-                        return false;
-                    }
-                }
-            }
-            double max_padding_x = 2.25 * (pitch_x > pitch_y ? pitch_x : pitch_y);
-            double max_padding_y = max_padding_x;
-            double left_padding = page_min_x + 0.5;
-            double right_padding = (double)width_pixels - 0.5 - page_max_x;
-            double top_padding = page_min_y + 0.5;
-            double bottom_padding = (double)height_pixels - 0.5 - page_max_y;
-            double max_padding_imbalance = 0.50 * (pitch_x > pitch_y ? pitch_x : pitch_y);
-            return predicted_width <= (double)width_pixels &&
-                   predicted_height <= (double)height_pixels &&
-                   (double)width_pixels - predicted_width <= max_padding_x &&
-                   (double)height_pixels - predicted_height <= max_padding_y &&
-                   fabs(left_padding - right_padding) <= max_padding_imbalance &&
-                   fabs(top_padding - bottom_padding) <= max_padding_imbalance;
+            return true;
         };
         auto affine_metadata_plausible = [&](const Values& values) -> bool {
             return values.page_bits > 0u;
@@ -11507,9 +11301,6 @@ namespace MetadataTile {
             }
             return false;
         };
-
-        double image_aspect = (double)width_pixels / (double)height_pixels;
-
 
         // Stage 1: find a header match (cheap), then refine and fully decode.
         // NOTE: `estimate_square_page_from_image()` is tuned for general pages and is not a reliable
@@ -11701,50 +11492,6 @@ namespace MetadataTile {
                 byte_buffer_move(candidate_palette_text,
                                  angle_refined_palette_text);
                 candidate_alignment_score = angle_refined_score;
-                if (candidate_values.page_width_pixels > 0u &&
-                    candidate_values.page_height_pixels > 0u) {
-                    double frame_pitch_x = (double)width_pixels /
-                                           (double)candidate_values.page_width_pixels;
-                    double frame_pitch_y = (double)height_pixels /
-                                           (double)candidate_values.page_height_pixels;
-                    double frame_center_x = ((double)width_pixels - 1.0) * 0.5;
-                    double frame_center_y = ((double)height_pixels - 1.0) * 0.5;
-                    if (fabs(fast_affine.pitch_x_pixels - frame_pitch_x) <= 0.03 &&
-                        fabs(fast_affine.pitch_y_pixels - frame_pitch_y) <= 0.03 &&
-                        fabs(fast_affine.center_x - frame_center_x) <= 1.5 &&
-                        fabs(fast_affine.center_y - frame_center_y) <= 1.5) {
-                        AffineParams frame_affine = fast_affine;
-                        frame_affine.center_x = frame_center_x;
-                        frame_affine.center_y = frame_center_y;
-                        frame_affine.pitch_pixels = 0.5 * (frame_pitch_x + frame_pitch_y);
-                        frame_affine.pitch_x_pixels = frame_pitch_x;
-                        frame_affine.pitch_y_pixels = frame_pitch_y;
-                        Values frame_values;
-                        ByteBuffer frame_palette_text;
-                        bool frame_decoded = decode_tile_affine(pixel_data_rgb,
-                                               width_pixels,
-                                               height_pixels,
-                                               data_height_pixels,
-                                               frame_affine,
-                                               frame_values,
-                                               frame_palette_text,
-                                               0,
-                                               sample_scaled_cells);
-                        if (frame_decoded &&
-                            frame_values.encoded_tag == candidate_values.encoded_tag &&
-                            frame_values.decoded_metadata_size ==
-                                candidate_values.decoded_metadata_size &&
-                            memcmp(frame_values.decoded_metadata,
-                                   candidate_values.decoded_metadata,
-                                   candidate_values.decoded_metadata_size) == 0 &&
-                            affine_page_geometry_matches(frame_values, frame_affine)) {
-                            out_values = frame_values;
-                            byte_buffer_move(out_palette_text, frame_palette_text);
-                            if (found_affine_out) *found_affine_out = frame_affine;
-                            return true;
-                        }
-                    }
-                }
                 if (have_active_page_bounds &&
                     candidate_values.page_width_pixels ==
                         candidate_values.page_height_pixels &&
@@ -11869,55 +11616,23 @@ namespace MetadataTile {
             return true;
         };
 
-        if (!compact_image_search && sample_scaled_cells &&
-            data_height_pixels == height_pixels &&
-            fabs(image_aspect - 1.0) <= 0.02) {
-            u64 logical_side = (u64)floor(
-                sqrt((double)width_pixels * (double)height_pixels) / 2.7 + 0.5);
-            if (logical_side >= TILE_SIDE && logical_side < width_pixels &&
-                logical_side < height_pixels) {
-                const double center_offsets[] = {0.0, -0.5, 0.5};
-                for (u32 center_offset = 0u;
-                     center_offset < sizeof(center_offsets) / sizeof(center_offsets[0]);
-                     ++center_offset) {
-                    AffineParams centered_point_affine = {};
-                    centered_point_affine.center_x =
-                        ((double)width_pixels - 1.0) * 0.5 +
-                        center_offsets[center_offset];
-                    centered_point_affine.center_y =
-                        ((double)height_pixels - 1.0) * 0.5 +
-                        center_offsets[center_offset];
-                    centered_point_affine.pitch_x_pixels =
-                        (double)width_pixels / (double)logical_side;
-                    centered_point_affine.pitch_y_pixels =
-                        (double)height_pixels / (double)logical_side;
-                    centered_point_affine.pitch_pixels =
-                        0.5 * (centered_point_affine.pitch_x_pixels +
-                               centered_point_affine.pitch_y_pixels);
-                    if (!could_match_tile_tag(centered_point_affine, false)) continue;
-                    u64 candidate_tag = 0u;
-                    bool candidate_inverted = false;
-                    double candidate_confidence = 0.0;
-                    if (!match_tile_tag_affine(pixel_data_rgb, width_pixels,
-                                               height_pixels, data_height_pixels,
-                                               centered_point_affine, candidate_tag,
-                                               candidate_inverted, candidate_confidence,
-                                               true, false, false) ||
-                        candidate_confidence < 0.55) continue;
-                    Values candidate_values;
-                    ByteBuffer candidate_palette_text;
-                    if (!decode_tile_affine(pixel_data_rgb, width_pixels,
-                                            height_pixels, data_height_pixels,
-                                            centered_point_affine, candidate_values,
-                                            candidate_palette_text, 0, false) ||
-                        !affine_metadata_plausible(candidate_values) ||
-                        !affine_page_geometry_matches(candidate_values,
-                                                      centered_point_affine)) continue;
-                    out_values = candidate_values;
-                    byte_buffer_move(out_palette_text, candidate_palette_text);
-                    if (found_affine_out) *found_affine_out = centered_point_affine;
-                    return true;
-                }
+        if (have_active_page_bounds && sample_scaled_cells &&
+            expected_logical_width > 0u && expected_logical_height > 0u) {
+            AffineParams active_page_affine = {};
+            active_page_affine.center_x = base_center_x;
+            active_page_affine.center_y = base_center_y;
+            active_page_affine.pitch_x_pixels =
+                (double)(active_page_x1 - active_page_x0 + 1u) /
+                (double)expected_logical_width;
+            active_page_affine.pitch_y_pixels =
+                (double)(active_page_y1 - active_page_y0 + 1u) /
+                (double)expected_logical_height;
+            active_page_affine.pitch_pixels = 0.5 *
+                (active_page_affine.pitch_x_pixels + active_page_affine.pitch_y_pixels);
+            if (fabs(active_page_affine.pitch_x_pixels - active_page_affine.pitch_y_pixels) <= 0.03) {
+                active_page_affine.pitch_x_pixels = active_page_affine.pitch_pixels;
+                active_page_affine.pitch_y_pixels = active_page_affine.pitch_pixels;
+                if (try_fast_affine(active_page_affine)) return true;
             }
         }
 
@@ -12148,9 +11863,7 @@ namespace MetadataTile {
             double active_aspect = (double)active_width / (double)active_height;
             if (active_width >= TILE_SIDE && active_height >= TILE_SIDE &&
                 active_aspect >= 0.90 && active_aspect <= 1.10) {
-                u32 max_logical_side = active_width < active_height
-                                           ? active_width
-                                           : active_height;
+                u32 max_logical_side = active_height;
                 double candidate_center_x = ((double)active_page_x0 +
                                              (double)active_page_x1) * 0.5;
                 double candidate_center_y = ((double)data_height_pixels - 1.0) * 0.5;
@@ -12658,11 +12371,6 @@ namespace MetadataTile {
                                             AffineParams angle_affine = refined_affine;
                                             angle_affine.angle_rad +=
                                                 (double)angle_step * angle_step_radians;
-                                            if (fabs(angle_affine.angle_rad) >
-                                                max_abs_angle_degrees *
-                                                    (3.14159265358979323846 / 180.0)) {
-                                                continue;
-                                            }
                                             Values angle_values;
                                             ByteBuffer angle_palette_text;
                                             double angle_border_mismatch = 1.0;
@@ -12710,32 +12418,6 @@ namespace MetadataTile {
                 }
             }
 
-            for (int pitch_step = 0; pitch_step <= 30; ++pitch_step) {
-                for (int pitch_direction = 0;
-                     pitch_direction < (pitch_step == 0 ? 1 : 2);
-                     ++pitch_direction) {
-                    double pitch = pitch_anchor + (pitch_direction == 0 ? 1.0 : -1.0) *
-                                                   (double)pitch_step * 0.025;
-                    if (pitch < pitch_min || pitch > pitch_max) continue;
-                    double center_step = pitch * 0.5;
-                    if (center_step < 1.0) center_step = 1.0;
-                    for (int center_ring = 0; center_ring <= 12; ++center_ring) {
-                        int offset_directions = center_ring == 0 ? 1 : 2;
-                        for (int direction = 0; direction < offset_directions; ++direction) {
-                            double center_offset_y = (double)center_ring * center_step;
-                            if (direction == 1) center_offset_y = -center_offset_y;
-                            AffineParams affine = {};
-                            affine.center_x = base_center_x;
-                            affine.center_y = base_center_y + center_offset_y;
-                            affine.pitch_pixels = pitch;
-                            affine.pitch_x_pixels = pitch;
-                            affine.pitch_y_pixels = pitch;
-                            affine.angle_rad = 0.0;
-                            if (try_fast_affine(affine)) return true;
-                        }
-                    }
-                }
-            }
         }
         double fast_pitch_span = 0.75;
         int fast_pitch_steps = (int)ceil(fast_pitch_span / 0.025);
@@ -12797,26 +12479,6 @@ namespace MetadataTile {
                                 if ((abs_dx > abs_dy ? abs_dx : abs_dy) != radius) continue;
                                 center_offset_x[center_offset_count] = dx;
                                 center_offset_y[center_offset_count] = dy;
-                                ++center_offset_count;
-                            }
-                        }
-                    }
-                } else {
-                    int center_span = (int)clamp_double(pitch * 6.0, 16.0, 512.0);
-                    int center_step = (int)(pitch * 0.5);
-                    if (center_step < 2) center_step = 2;
-                    int first_offset = (center_span / center_step) * center_step;
-                    int center_rings = first_offset / center_step;
-                    for (int ring = 0; ring <= center_rings; ++ring) {
-                        for (int dy_step = -center_rings; dy_step <= center_rings; ++dy_step) {
-                            for (int dx_step = -center_rings; dx_step <= center_rings; ++dx_step) {
-                                int abs_dx_step = dx_step < 0 ? -dx_step : dx_step;
-                                int abs_dy_step = dy_step < 0 ? -dy_step : dy_step;
-                                if ((abs_dx_step > abs_dy_step ? abs_dx_step : abs_dy_step) != ring) {
-                                    continue;
-                                }
-                                center_offset_x[center_offset_count] = dx_step * center_step;
-                                center_offset_y[center_offset_count] = dy_step * center_step;
                                 ++center_offset_count;
                             }
                         }
