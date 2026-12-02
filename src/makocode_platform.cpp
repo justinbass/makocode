@@ -146,6 +146,13 @@ extern "C" int makocode_platform_stat(const char* path, MakoPlatformFileInfo* in
 
 extern "C" int makocode_platform_is_symlink(const char* path) {
     if (!path) return -2;
+#ifdef MAKOCODE_TEST_BUILD
+    const char* failed_path = ::getenv("MAKOCODE_TEST_FAIL_SYMLINK_QUERY_PATH");
+    if (failed_path && ::strcmp(path, failed_path) == 0) {
+        ::unsetenv("MAKOCODE_TEST_FAIL_SYMLINK_QUERY_PATH");
+        return -2;
+    }
+#endif
     struct stat native_info;
     if (::lstat(path, &native_info) != 0) {
         return errno == ENOENT || errno == ENOTDIR ? -1 : -2;
