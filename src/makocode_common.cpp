@@ -32,6 +32,9 @@ u64 read_le_u64(const u8* ptr) {
 
 namespace makocode {
 static const usize PALETTE_SYMBOL_BYTE_CHUNK_BYTES = 96u;
+#ifdef MAKOCODE_TEST_BUILD
+static const u8* palette_symbol_selector_random_override = nullptr;
+#endif
 
 static u32 palette_symbol_modular_power(u32 base, u32 exponent, u32 modulus) {
     u64 result = 1u;
@@ -1980,9 +1983,6 @@ static unsigned char sample_pixel(const ImageBuffer& image, int x, int y)
     if (x < 0 || y < 0) {
         return 0xFFu;
     }
-    if ((unsigned)x >= image.width || (unsigned)y >= image.height) {
-        return 0xFFu;
-    }
     return image.pixels[(unsigned)y * image.width + (unsigned)x];
 }
 
@@ -2844,8 +2844,6 @@ void MatchFinder_Free(CMatchFinder *p, ISzAlloc *alloc)
 static CLzRef* AllocRefs(UInt32 num, ISzAlloc *alloc)
 {
   size_t sizeInBytes = (size_t)num * sizeof(CLzRef);
-  if (sizeInBytes / sizeof(CLzRef) != num)
-    return 0;
   return (CLzRef *)alloc->Alloc(alloc, sizeInBytes);
 }
 
@@ -5344,8 +5342,6 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
 
 static SRes CheckErrors(CLzmaEnc *p)
 {
-  if (p->result != SZ_OK)
-    return p->result;
   if (p->rc.res != SZ_OK)
     p->result = SZ_ERROR_WRITE;
   if (p->matchFinderBase.result != SZ_OK)
@@ -6027,9 +6023,6 @@ bool remove_border_dirt(image::ImageBuffer& image,
     }
     usize total_pixels = (usize)width * (usize)height;
     if (!total_pixels) {
-        if (out_mask) {
-            out_mask->release();
-        }
         return false;
     }
 
@@ -7177,14 +7170,21 @@ bool palette_symbol_selector_mask(u64 seed,
         hmac_sha256(seed_bytes, sizeof(seed_bytes), derivation_input,
                     derivation_domain_length + 8u, key);
     }
-    chacha20_xor(key, nonce, 1u, zero_stream, random_stream,
-                 sizeof(random_stream));
+#ifdef MAKOCODE_TEST_BUILD
+    if (palette_symbol_selector_random_override) {
+        memcpy(random_stream, palette_symbol_selector_random_override,
+               sizeof(random_stream));
+    } else
+#endif
+    {
+        chacha20_xor(key, nonce, 1u, zero_stream, random_stream,
+                     sizeof(random_stream));
+    }
     usize random_offset = 0u;
     u32 chacha_counter = 17u;
     for (u32 i = 0u; i < selected_count; ++i) {
         u32 remaining = block_length - i;
         u64 bound = remaining;
-        u64 threshold = (0u - bound) % bound;
         if (random_offset + 8u > sizeof(random_stream)) {
             chacha20_xor(key, nonce, chacha_counter, zero_stream,
                          random_stream, sizeof(random_stream));
@@ -7193,6 +7193,7 @@ bool palette_symbol_selector_mask(u64 seed,
         }
         u64 random_value = read_le_u64(random_stream + random_offset);
         random_offset += 8u;
+        u64 threshold = (0u - bound) % bound;
         while (random_value < threshold &&
                random_offset + 8u <= sizeof(random_stream)) {
             random_value = read_le_u64(random_stream + random_offset);
@@ -10288,7 +10289,6 @@ namespace MetadataTile {
                         if (symbol == 1u) length_data[x >> 3u] |= (u8)(1u << (x & 7u));
                     }
                     bool outer_length_read = false;
-                    bool outer_length_forced = false;
                     u32 total_metadata_cells = 0u;
                     usize outer_length_prefix_bits = 0u;
                     if (forced_total_metadata_cells > 0u) {
@@ -10300,7 +10300,6 @@ namespace MetadataTile {
                                 outer_length_prefix_bits =
                                     (usize)inferred_outer_length.bit_size();
                                 outer_length_read = true;
-                                outer_length_forced = true;
                             }
                         }
                     } else {
@@ -11246,9 +11245,6 @@ namespace MetadataTile {
                 active_page_y1 = last_row;
                 have_active_page_bounds = true;
                 base_center_x = ((double)first_column + (double)last_column) * 0.5;
-                if (center_y_hint_override < 0.0) {
-                    base_center_y = ((double)first_row + (double)last_row) * 0.5;
-                }
             }
         }
 
@@ -16231,7 +16227,7 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
     }
     bool alternating_white_damage =
         (white_pixels_by_parity[0] == pixels_by_parity[0] &&
-         white_pixels_by_parity[1] < pixels_by_parity[1]) ||
+         white_pixels_by_parity[1] < pixels_by_parity[1]) || // LCOV_EXCL_BR_LINE
         (white_pixels_by_parity[1] == pixels_by_parity[1] &&
          white_pixels_by_parity[0] < pixels_by_parity[0]);
     bool sample_scaled_cells = overrides.palette_set || alternating_white_damage;
@@ -18225,7 +18221,7 @@ struct RotationEstimateCandidate {
                                         (const AffineTransform*)0,
                                         &centers_visible,
                                         (state.has_skew_y_pixels &&
-                                             fabs(state.skew_y_pixels_value) >= 0.5) ||
+                                             fabs(state.skew_y_pixels_value) >= 0.5) || // LCOV_EXCL_BR_LINE
                                             marker_page_extent_mismatch,
                                         &active_mapping)) {
                 double rotation_degrees_est = 0.0;

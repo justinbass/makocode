@@ -3787,6 +3787,9 @@ static void current_metadata_case(){
     const std::string id="0087_decode_current_metadata";fs::path work=make_work_dir(id),payload=work/"payload.bin",pages=work/"pages",decoded=work/"decoded";fs::create_directories(pages);write_file(payload,"x");
     auto enc=run_cli(work,encode_file_args(payload,pages,"page",{"--page-width=80","--page-height=80","--palette","White Black"}),"encode");expect_success(enc,id+" encode");auto ppms=ppm_paths(pages,"page");require(ppms.size()==1,id+": expected page");
     MetadataTile::Values tile=extract_tile_values(ppms.front());PpmImage image=read_ppm(ppms.front());
+    require(tile.page_width_pixels==80u&&tile.page_height_pixels==80u&&
+                tile.palette_count==2u&&tile.metadata_bit_count>0u,
+            id+": decoded metadata codeword did not restore page geometry and palette");
     const unsigned tile_x=(image.width-48)/2,tile_y=(image.height-48)/2;unsigned cell=tile.metadata_length_prefix_bits+128;
     makocode::ByteBuffer tile_bits,active_mask;
     require(MetadataTile::build_tile_bits(tile,tile_bits,&active_mask),id+": could not rebuild active metadata mask");
@@ -4277,10 +4280,28 @@ static void recover_palette_case(){
 
 static void cli_decoder_paths_case(){
     using namespace MetadataTile;const std::string id="0061_cli_decoder_paths";fs::path work=make_work_dir(id),inputs=work/"harness_inputs",archive_out=work/"archive_output";fs::create_directories(inputs);fs::create_directories(archive_out);
-    write_file(inputs/"gray.pgm",std::string("P5\n3 1\n255\n",11)+std::string("\0\x7f\xff",3));write_file(inputs/"color.ppm",std::string("P6\n2 1\n255\n",11)+std::string("\x01\x02\x03\xfe\x64\0",6));write_file(inputs/"bad.ppm","P1\n1 1\n0\n");
-    makocode::image::ImageBuffer loaded={};require(makocode::image::load_ppm_grayscale((inputs/"gray.pgm").c_str(),loaded,nullptr)==makocode::image::LoadSuccess&&loaded.width==3&&loaded.height==1&&loaded.pixels[0]==0&&loaded.pixels[1]==127&&loaded.pixels[2]==255,"P5 grayscale loading mismatch");
+    write_file(inputs/"gray.pgm",std::string("P5\n3 1\n255\n",11)+std::string("\0\x7f\xff",3));write_file(inputs/"comment.pgm",std::string("P5\n# dimensions follow\n1 1\n255\n")+std::string("\x7f",1));write_file(inputs/"color.ppm",std::string("P6\n2 1\n255\n",11)+std::string("\x01\x02\x03\xfe\x64\0",6));write_file(inputs/"bad.ppm","P1\n1 1\n0\n");write_file(inputs/"invalid_magic.ppm",std::string("X5\n1 1\n255\n",11)+std::string("\x7f",1));write_file(inputs/"truncated_magic.pgm","P");write_file(inputs/"missing_width.pgm","P5\n");write_file(inputs/"missing_height.pgm","P5\n1");write_file(inputs/"invalid_width.pgm","P5\n0 1\n255\n");write_file(inputs/"invalid_height.pgm","P5\n1 0\n255\n");write_file(inputs/"missing_maxval.pgm","P5\n1 1\n");write_file(inputs/"invalid_maxval.pgm","P5\n1 1\nx\n");write_file(inputs/"unsupported_maxval.pgm",std::string("P5\n1 1\n254\n",11)+std::string("\x7f",1));write_file(inputs/"missing_raster.pgm","P5\n1 1\n255\n");write_file(inputs/"truncated.pgm",std::string("P5\n3 1\n255\n",11)+std::string("\0\x7f",2));
+    makocode::image::ImageBuffer loaded={};makocode::image::LoadDiagnostics diagnostics={};require(makocode::image::load_ppm_grayscale((inputs/"gray.pgm").c_str(),loaded,&diagnostics)==makocode::image::LoadSuccess,"null-path cleanup fixture failed to load");makocode::image::LoadStatus null_path_status=makocode::image::load_ppm_grayscale(nullptr,loaded,&diagnostics);require(null_path_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"null path")==0,"null PPM path did not clear the prior image and report a decode error");minify_allocation_count=0ul;minify_allocation_failure_at=100ul;watch_platform_allocation_at=1ul;watch_platform_free_count=0ul;watch_platform_free_pointer=nullptr;makocode::image::LoadStatus truncated_magic_status=makocode::image::load_ppm_grayscale((inputs/"truncated_magic.pgm").c_str(),loaded,&diagnostics);unsigned long truncated_magic_source_free_count=watch_platform_free_count;minify_allocation_failure_at=0ul;watch_platform_allocation_at=0ul;watch_platform_free_pointer=nullptr;require(truncated_magic_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&truncated_magic_source_free_count==1ul&&std::strcmp(diagnostics.message,"truncated header")==0,"one-byte PPM magic was not rejected, cleaned up, and diagnosed");minify_allocation_count=0ul;minify_allocation_failure_at=100ul;watch_platform_allocation_at=1ul;watch_platform_free_count=0ul;watch_platform_free_pointer=nullptr;makocode::image::LoadStatus missing_width_status=makocode::image::load_ppm_grayscale((inputs/"missing_width.pgm").c_str(),loaded,&diagnostics);unsigned long missing_width_source_free_count=watch_platform_free_count;minify_allocation_failure_at=0ul;watch_platform_allocation_at=0ul;watch_platform_free_pointer=nullptr;require(missing_width_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&missing_width_source_free_count==1ul&&std::strcmp(diagnostics.message,"failed to parse width")==0,"missing PPM width was not rejected, cleaned up, and diagnosed");makocode::image::LoadStatus missing_height_status=makocode::image::load_ppm_grayscale((inputs/"missing_height.pgm").c_str(),loaded,&diagnostics);require(missing_height_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"failed to parse height")==0,"missing PPM height was not rejected and diagnosed");require(makocode::image::load_ppm_grayscale((inputs/"gray.pgm").c_str(),loaded,nullptr)==makocode::image::LoadSuccess&&loaded.width==3&&loaded.height==1&&loaded.pixels[0]==0&&loaded.pixels[1]==127&&loaded.pixels[2]==255,"P5 grayscale loading mismatch");
+    require(makocode::image::load_ppm_grayscale((inputs/"comment.pgm").c_str(),loaded,nullptr)==makocode::image::LoadSuccess&&loaded.width==1&&loaded.height==1&&loaded.pixels[0]==127,"P5 header comment parsing mismatch");
     require(makocode::image::load_ppm_grayscale((inputs/"color.ppm").c_str(),loaded,nullptr)==makocode::image::LoadSuccess&&loaded.width==2&&loaded.height==1&&loaded.pixels[0]==2&&loaded.pixels[1]==118,"P6 grayscale conversion mismatch");
-    makocode::image::LoadDiagnostics diagnostics={};require(makocode::image::load_ppm_grayscale((inputs/"bad.ppm").c_str(),loaded,&diagnostics)==makocode::image::LoadUnsupportedFormat&&std::strcmp(diagnostics.message,"unsupported PPM format")==0,"unsupported PPM diagnostic mismatch");makocode::image::release(loaded);
+    require(::setenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE","1",1)==0,"could not enable PPM close-failure injection");
+    minify_allocation_count=0ul;minify_allocation_failure_at=100ul;watch_platform_allocation_at=1ul;watch_platform_free_count=0ul;watch_platform_free_pointer=nullptr;
+    makocode::image::LoadStatus close_failure_status=makocode::image::load_ppm_grayscale((inputs/"gray.pgm").c_str(),loaded,&diagnostics);
+    unsigned long close_failure_source_free_count=watch_platform_free_count;
+    bool close_failure_hook_consumed=::getenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE")==nullptr;
+    ::unsetenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE");minify_allocation_failure_at=0ul;watch_platform_allocation_at=0ul;watch_platform_free_pointer=nullptr;
+    require(close_failure_hook_consumed&&close_failure_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&close_failure_source_free_count==1ul&&std::strcmp(diagnostics.message,"failed to close file")==0,"PPM close failure did not release source data and report a decode error");
+    minify_allocation_count=0ul;minify_allocation_failure_at=100ul;watch_platform_allocation_at=1ul;watch_platform_free_count=0ul;watch_platform_free_pointer=nullptr;
+    makocode::image::LoadStatus invalid_width_status=makocode::image::load_ppm_grayscale((inputs/"invalid_width.pgm").c_str(),loaded,&diagnostics);
+    unsigned long invalid_width_source_free_count=watch_platform_free_count;
+    minify_allocation_failure_at=0ul;watch_platform_allocation_at=0ul;watch_platform_free_pointer=nullptr;
+    require(invalid_width_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&invalid_width_source_free_count==1ul&&std::strcmp(diagnostics.message,"invalid width")==0,"zero PPM width was not rejected, cleaned up, and diagnosed");
+    require(makocode::image::load_ppm_grayscale((inputs/"bad.ppm").c_str(),loaded,&diagnostics)==makocode::image::LoadUnsupportedFormat&&std::strcmp(diagnostics.message,"unsupported PPM format")==0,"unsupported PPM diagnostic mismatch");require(makocode::image::load_ppm_grayscale((inputs/"invalid_magic.ppm").c_str(),loaded,&diagnostics)==makocode::image::LoadUnsupportedFormat&&std::strcmp(diagnostics.message,"not a PPM/PGM file")==0,"invalid PPM magic diagnostic mismatch");makocode::image::LoadStatus invalid_height_status=makocode::image::load_ppm_grayscale((inputs/"invalid_height.pgm").c_str(),loaded,&diagnostics);require(invalid_height_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"invalid height")==0,"zero PPM height was not rejected and diagnosed");makocode::image::LoadStatus missing_maxval_status=makocode::image::load_ppm_grayscale((inputs/"missing_maxval.pgm").c_str(),loaded,&diagnostics);require(missing_maxval_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"failed to parse maxval")==0,"missing PPM maxval was not rejected and diagnosed");require(makocode::image::load_ppm_grayscale((inputs/"invalid_maxval.pgm").c_str(),loaded,&diagnostics)==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"invalid maxval")==0,"invalid PPM maxval was not rejected and diagnosed");require(makocode::image::load_ppm_grayscale((inputs/"unsupported_maxval.pgm").c_str(),loaded,&diagnostics)==makocode::image::LoadUnsupportedFormat&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"maxval must be 255")==0,"non-255 PPM maxval was not rejected and diagnosed");makocode::image::LoadStatus missing_raster_status=makocode::image::load_ppm_grayscale((inputs/"missing_raster.pgm").c_str(),loaded,&diagnostics);require(missing_raster_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"missing raster data")==0,"missing PPM raster was not rejected and diagnosed");makocode::image::LoadStatus truncated_status=makocode::image::load_ppm_grayscale((inputs/"truncated.pgm").c_str(),loaded,&diagnostics);require(truncated_status==makocode::image::LoadDecodeError&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"truncated raster data")==0,"truncated PPM raster was not rejected and diagnosed");makocode::image::release(loaded);
+    minify_allocation_count=0ul;minify_allocation_failure_size=0ul;watch_platform_allocation_at=1ul;watch_platform_free_count=0ul;watch_platform_free_pointer=nullptr;minify_allocation_failure_at=2ul;
+    makocode::image::LoadStatus pixel_allocation_status=makocode::image::load_ppm_grayscale((inputs/"gray.pgm").c_str(),loaded,&diagnostics);
+    unsigned long pixel_allocation_failure_size=minify_allocation_failure_size;unsigned long source_buffer_free_count=watch_platform_free_count;
+    minify_allocation_failure_at=0ul;watch_platform_allocation_at=0ul;watch_platform_free_pointer=nullptr;
+    require(pixel_allocation_status==makocode::image::LoadOutOfMemory&&pixel_allocation_failure_size==3ul&&source_buffer_free_count==1ul&&!loaded.pixels&&loaded.width==0&&loaded.height==0&&std::strcmp(diagnostics.message,"allocation failed")==0,"PPM pixel allocation failure did not release source data and report out-of-memory");
     ArchiveBuildContext traversal;require(archive_init(traversal)&&archive_add_directory(traversal,"../traversal_escape")&&archive_finalize(traversal),"traversal archive setup failed");
     require(!unpack_archive_to_directory(traversal.buffer,archive_out.c_str()),"archive directory traversal accepted");
     struct stat outside={};require(stat((archive_out.string()+"/../traversal_escape").c_str(),&outside)!=0,"traversal path escaped output");
@@ -4330,6 +4351,8 @@ static void cli_decoder_paths_case(){
     require(MatchFinder_Create(&finder,4096,32,16,16,&g_Alloc),"match finder create failed");finder.stream=&stream.funcTable;IMatchFinder vtable={};MatchFinder_CreateVTable(&finder,&vtable);vtable.Init(&finder);UInt32 initial=finder.pos;vtable.Skip(&finder,16);require(finder.pos==initial+16,"match finder skip did not advance");
     bool refilled=false,repeat=false;UInt32 distances[64];while(vtable.GetNumAvailableBytes(&finder)>0){UInt32 before=finder.streamPos,count=vtable.GetMatches(&finder,distances);if(count>=2&&distances[0]>=16)repeat=true;if(finder.streamPos>before)refilled=true;}
     require(refilled&&repeat&&stream.rem==0&&finder.streamEndWasReached,"match finder did not refill/drain");MatchFinder_Free(&finder,&g_Alloc);
+    CMatchFinder oversized_finder={};MatchFinder_Construct(&oversized_finder);require(MatchFinder_Create(&oversized_finder,4096,32,16,16,&g_Alloc),"oversized-history cleanup fixture create failed");require(!MatchFinder_Create(&oversized_finder,0xC0000001u,32,16,16,&g_Alloc),"oversized history was accepted");require(!oversized_finder.hash&&!oversized_finder.bufferBase,"oversized-history rejection retained match finder allocations");
+    CMatchFinder large_history_finder={};MatchFinder_Construct(&large_history_finder);minify_allocation_count=0ul;minify_allocation_failure_size=0ul;minify_allocation_failure_at=1ul;bool large_history_created=MatchFinder_Create(&large_history_finder,0x80000001u,0u,0u,0u,&g_Alloc);unsigned long large_history_reserve_bytes=minify_allocation_failure_size;minify_allocation_failure_at=0ul;require(!large_history_created&&minify_allocation_count==1ul&&large_history_reserve_bytes==2684878850ul,"large-history reserve did not use the reduced allocation size (created="+std::to_string(large_history_created)+", allocs="+std::to_string(minify_allocation_count)+", bytes="+std::to_string(large_history_reserve_bytes)+")");
     CMatchFinder normalized={};CLzRef hashes[4];normalized.pos=0xffffffffu;normalized.posLimit=0xfffffffeu;normalized.streamPos=0xffffffffu;normalized.historySize=4096;normalized.hash=hashes;normalized.hashSizeSum=2;normalized.numSons=2;UInt32 subtract=MatchFinder_GetSubValue(&normalized);hashes[0]=subtract-1;hashes[1]=subtract;hashes[2]=subtract+1;hashes[3]=0xffffffffu;MatchFinder_Normalize(&normalized);
     require(normalized.pos==0xffffffffu-subtract&&normalized.streamPos==0xffffffffu-subtract&&normalized.posLimit==0xfffffffeu-subtract&&hashes[0]==0&&hashes[1]==0&&hashes[2]==1&&hashes[3]==0xffffffffu-subtract,"match finder normalization mismatch");
     fs::path input_dir=work/"auto/input",ppm_dir=work/"auto/ppm",decoded_dir=work/"auto/decoded";fs::create_directories(input_dir);fs::create_directories(ppm_dir);fs::create_directories(decoded_dir);std::string repeated;
@@ -5861,6 +5884,56 @@ static std::vector<TestCase> build_cases() {
                                  "Unsigned decimal parser accepted a wrapped value");
                          require(!ascii_to_u64("", 0u, &value),
                                  "Unsigned decimal parser accepted an empty token");
+                     }});
+    cases.push_back({"0453_ascii_fraction_rejects_combined_overflow",
+                     "Fraction parsing rejects integer and decimal parts that overflow u64",
+                     [](const fs::path&) {
+                         const char overflow[] = "18446744073709551615.1";
+                         u64 numerator = 0u;
+                         u64 denominator = 0u;
+                         require(!ascii_to_fraction(overflow, sizeof(overflow) - 1u,
+                                                    numerator, denominator),
+                                 "Fraction parser accepted an overflowing combined value");
+                     }});
+    cases.push_back({"0454_ascii_fraction_rejects_empty_input",
+                     "Fraction parsing rejects tokens that contain no digits",
+                     [](const fs::path&) {
+                         u64 numerator = 7u;
+                         u64 denominator = 9u;
+                         require(!ascii_to_fraction("", 0u, numerator, denominator),
+                                 "Fraction parser accepted an empty token");
+                         require(numerator == 0u && denominator == 1u,
+                                 "Empty fraction token did not leave normalized outputs");
+                         require(!ascii_to_fraction(".", 1u, numerator, denominator),
+                                 "Fraction parser accepted a decimal point without digits");
+                     }});
+    cases.push_back({"0455_ascii_fraction_rejects_integer_overflow",
+                     "Fraction parsing rejects integers larger than u64",
+                     [](const fs::path&) {
+                         const char overflow[] = "18446744073709551616";
+                         u64 numerator = 0u;
+                         u64 denominator = 0u;
+                         require(!ascii_to_fraction(overflow, sizeof(overflow) - 1u,
+                                                    numerator, denominator),
+                                 "Fraction parser accepted UINT64_MAX + 1");
+                     }});
+    cases.push_back({"0456_ascii_fraction_parses_decimal_values",
+                     "Fraction parsing preserves digits after the decimal point",
+                     [](const fs::path&) {
+                         const char fraction[] = "12.375";
+                         u64 numerator = 0u;
+                         u64 denominator = 0u;
+                         require(ascii_to_fraction(fraction, sizeof(fraction) - 1u,
+                                                   numerator, denominator),
+                                 "Fraction parser rejected a valid decimal token");
+                         require(numerator == 99u && denominator == 8u,
+                                 "Fraction parser did not reduce 12.375 to 99/8");
+                     }});
+    cases.push_back({"0459_ascii_length_handles_null",
+                     "ASCII length treats a null string as empty",
+                     [](const fs::path&) {
+                         require(ascii_length(nullptr) == 0u,
+                                 "ASCII length did not return zero for a null string");
                      }});
     cases.push_back({"0136_chacha20_poly1305_vectors",
                      "RFC 8439 authenticated encryption vectors",
@@ -11838,6 +11911,95 @@ static std::vector<TestCase> build_cases() {
         require(!contents.data && contents.size == 0u,
                 "0293: file buffer was not released after read failure");
     }});
+    cases.push_back({"0448_ppm_loader_reports_file_read_failure","PPM loading reports file read failures",[](const fs::path&){
+        const std::string id = "0448_ppm_loader_reports_file_read_failure";
+        fs::path work = make_work_dir(id);
+        makocode::image::ImageBuffer image = {};
+        makocode::image::LoadDiagnostics diagnostics = {};
+        makocode::image::LoadStatus status =
+            makocode::image::load_ppm_grayscale((work / "missing.pgm").c_str(),
+                                                image, &diagnostics);
+        require(status == makocode::image::LoadDecodeError && !image.pixels &&
+                    image.width == 0u && image.height == 0u &&
+                    std::strcmp(diagnostics.message, "failed to open file") == 0,
+                id + ": failed PPM input was not reported as a decode error");
+        status = makocode::image::load_ppm_grayscale(work.c_str(), image,
+                                                     &diagnostics);
+        require(status == makocode::image::LoadDecodeError && !image.pixels &&
+                    image.width == 0u && image.height == 0u &&
+                    std::strcmp(diagnostics.message, "read failure") == 0,
+                id + ": directory read failure was not reported as a decode error");
+    }});
+    cases.push_back({"0449_ppm_loader_rejects_empty_file","PPM loading releases and rejects empty files",[](const fs::path&){
+        const std::string id = "0449_ppm_loader_rejects_empty_file";
+        fs::path work = make_work_dir(id);
+        fs::path source = work / "empty.pgm";
+        write_file(source, "");
+        makocode::image::ImageBuffer image = {};
+        makocode::image::LoadDiagnostics diagnostics = {};
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 100ul;
+        watch_platform_allocation_at = 1ul;
+        watch_platform_free_count = 0ul;
+        watch_platform_free_pointer = nullptr;
+        makocode::image::LoadStatus status =
+            makocode::image::load_ppm_grayscale(source.c_str(), image, &diagnostics);
+        unsigned long source_free_count = watch_platform_free_count;
+        minify_allocation_failure_at = 0ul;
+        watch_platform_allocation_at = 0ul;
+        watch_platform_free_pointer = nullptr;
+        require(status == makocode::image::LoadDecodeError && !image.pixels &&
+                    image.width == 0u && image.height == 0u && source_free_count == 1ul &&
+                    std::strcmp(diagnostics.message, "empty file") == 0,
+                id + ": empty PPM input was not rejected, diagnosed, and released");
+    }});
+    cases.push_back({"0450_ppm_loader_grows_file_buffer","PPM loading reads raster data beyond its initial file buffer",[](const fs::path&){
+        const std::string id = "0450_ppm_loader_grows_file_buffer";
+        fs::path work = make_work_dir(id);
+        fs::path source = work / "large.pgm";
+        std::string contents = "P5\n80 64\n255\n";
+        contents.append(80u * 64u, '\x37');
+        contents.back() = static_cast<char>(0xA5u);
+        write_file(source, contents);
+        makocode::image::ImageBuffer image = {};
+        makocode::image::LoadDiagnostics diagnostics = {};
+        makocode::image::LoadStatus status =
+            makocode::image::load_ppm_grayscale(source.c_str(), image, &diagnostics);
+        require(status == makocode::image::LoadSuccess && image.width == 80u &&
+                    image.height == 64u && image.pixels[80u * 64u - 1u] == 0xA5u,
+                id + ": PPM loader did not read the full raster after growing its file buffer");
+        makocode::image::release(image);
+    }});
+    cases.push_back({"0451_ppm_loader_closes_file_on_initial_allocation_failure","PPM loading closes the source file when its initial buffer allocation fails",[](const fs::path&){
+        const std::string id = "0451_ppm_loader_closes_file_on_initial_allocation_failure";
+        fs::path work = make_work_dir(id);
+        fs::path source = work / "source.pgm";
+        write_file(source, "P5\n1 1\n255\n\x7f");
+        makocode::image::ImageBuffer image = {};
+        makocode::image::LoadDiagnostics diagnostics = {};
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        require(::setenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE", "1", 1) == 0,
+                id + ": could not enable close tracking");
+        makocode::image::LoadStatus status =
+            makocode::image::load_ppm_grayscale(source.c_str(), image, &diagnostics);
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        bool close_hook_consumed = ::getenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE") == nullptr;
+        ::unsetenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE");
+        minify_allocation_failure_at = 0ul;
+        require(status == makocode::image::LoadDecodeError && !image.pixels &&
+                    image.width == 0u && image.height == 0u &&
+                    failed_allocation_size == 4096ul && close_hook_consumed &&
+                    std::strcmp(diagnostics.message, "allocation failed") == 0,
+                id + ": initial source-buffer allocation failure did not close and diagnose");
+    }});
+    cases.push_back({"0452_format_fixed_3_formats_negative_values","Fixed-point formatting preserves the sign of negative values",[](const fs::path&){
+        char formatted[32];
+        format_fixed_3(-12.375, formatted, sizeof(formatted));
+        require(std::strcmp(formatted, "-12.375") == 0,
+                "0452: negative fixed-point value was not formatted with its sign");
+    }});
     cases.push_back({"0203_read_entire_stdin_read_failure","Stdin read reports an invalid descriptor and releases its buffer",[](const fs::path&){
         int saved_stdin = ::dup(STDIN_FILENO);
         require(saved_stdin >= 0,
@@ -12351,6 +12513,18 @@ static std::vector<TestCase> build_cases() {
                     color.b == 29u,
                 id + ": rejected token modified output values");
     }});
+    cases.push_back({"0457_named_palette_rejects_truncated_label_prefix","Named palette decoder bounds reads to the supplied token length",[](const fs::path&){
+        char* token = static_cast<char*>(std::malloc(1u));
+        require(token != nullptr, "Could not allocate the short palette token");
+        token[0] = 'W';
+        u8 color_id = 0xA5u;
+        PaletteColor color = {17u, 23u, 29u};
+        bool accepted = decode_named_palette_color(token, 1u, color_id, color);
+        std::free(token);
+        require(!accepted, "Named palette decoder accepted a one-character prefix");
+        require(color_id == 0xA5u && color.r == 17u && color.g == 23u && color.b == 29u,
+                "Rejected short token modified output values");
+    }});
     cases.push_back({"0379_custom_palette_rejects_invalid_hex_nibble","Custom palette rejects an invalid low hex nibble",[](const fs::path&){
         const std::string id = "0379_custom_palette_rejects_invalid_hex_nibble";
         const char palette_text[] = "White #0G0000";
@@ -12363,6 +12537,16 @@ static std::vector<TestCase> build_cases() {
         require(!mapping.custom_palette_valid && mapping.custom_palette_count == 0u,
                 id + ": rejected malformed palette left a valid custom palette behind");
     }});
+    cases.push_back({"0458_hex_palette_decodes_lowercase_digits",
+                     "Hex palette decoder accepts lowercase hexadecimal digits",
+                     [](const fs::path&) {
+                         const char token[] = "abcdef";
+                         PaletteColor color = {17u, 23u, 29u};
+                         require(decode_hex_palette_color(token, sizeof(token) - 1u, color),
+                                 "Hex palette decoder rejected lowercase hexadecimal digits");
+                         require(color.r == 171u && color.g == 205u && color.b == 239u,
+                                 "Lowercase hexadecimal digits decoded to the wrong RGB values");
+                     }});
     cases.push_back({"0383_hex_palette_decoder_rejects_wrong_length","Hex palette decoder rejects non-six-digit tokens",[](const fs::path&){
         const std::string id = "0383_hex_palette_decoder_rejects_wrong_length";
         const char token[] = "123456";
@@ -12535,6 +12719,14 @@ static std::vector<TestCase> build_cases() {
         };
         rejected("a missing bottom-right corner", {4u, 4u, const_cast<unsigned char*>(missing_bottom_right)}, config);
     }});
+    cases.push_back({"0434_find_corners_guards_negative_pixel_coordinates","Corner detection guards negative pixel coordinates before sampling",[](const fs::path&){
+        const std::string id = "0434_find_corners_guards_negative_pixel_coordinates";
+        unsigned char pixels[4] = {0u, 0u, 0u, 255u};
+        makocode::image::ImageBuffer image = {2u, 2u, pixels};
+        require(makocode::image::sample_pixel(image, -1, 0) == 0xFFu &&
+                    makocode::image::sample_pixel(image, 0, -1) == 0xFFu,
+                id + ": negative pixel coordinates were not treated as white");
+    }});
     cases.push_back({"0424_lzma_decoder_validates_stream_headers_and_allocation","LZMA decoder validates initialization, properties, and allocation failures",[](const fs::path&){
         using namespace makocode;
         const std::string id = "0424_lzma_decoder_validates_stream_headers_and_allocation";
@@ -12657,6 +12849,62 @@ static std::vector<TestCase> build_cases() {
         }
         require(reached_last_allocation, id + ": allocation scan did not terminate");
     }});
+    cases.push_back({"0433_lzma_encode_maps_input_stream_failure","LZMA encoding maps input stream failures to the read error",[](const fs::path&){
+        using namespace MetadataTile;
+        const std::string id = "0433_lzma_encode_maps_input_stream_failure";
+        struct InputState { ISeqInStream stream; unsigned calls; } input = {};
+        input.stream.Read = +[](void* context, void*, size_t*) -> SRes {
+            ++static_cast<InputState*>(context)->calls;
+            return SZ_ERROR_FAIL;
+        };
+        struct OutputState { ISeqOutStream stream; } output = {};
+        output.stream.Write = +[](void*, const void*, size_t size) -> size_t { return size; };
+        CLzmaEncHandle encoder = LzmaEnc_Create(&g_Alloc);
+        require(encoder != nullptr, id + ": encoder allocation failed");
+        SRes result = LzmaEnc_Encode(encoder, &output.stream, &input.stream,
+                                     nullptr, &g_Alloc, &g_Alloc);
+        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
+        require(input.calls == 1u && result == SZ_ERROR_READ,
+                id + ": input stream failure was not mapped to SZ_ERROR_READ");
+    }});
+    cases.push_back({"0431_lzma_encode_maps_progress_callback_failure","LZMA encoding maps progress callback failures to the progress error",[](const fs::path&){
+        using namespace MetadataTile;
+        const std::string id = "0431_lzma_encode_maps_progress_callback_failure";
+        struct ProgressState { ICompressProgress progress; unsigned calls; } state = {};
+        state.progress = {
+            +[](void* context, UInt64, UInt64) -> SRes {
+                ++static_cast<ProgressState*>(context)->calls;
+                return SZ_ERROR_FAIL;
+            }
+        };
+        const usize source_size = 65536u;
+        std::vector<u8> source(source_size);
+        for (usize i = 0u; i < source.size(); ++i) source[i] = static_cast<u8>(i % 251u);
+        std::vector<u8> output(source_size * 2u);
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT output_size = output.size();
+        SizeT properties_size = sizeof(properties);
+        SRes result = LzmaEncode(output.data(), &output_size, source.data(), source.size(),
+                                 properties, &properties_size, &state.progress, &g_Alloc, &g_Alloc, 1u << 12u);
+        require(state.calls == 1u && result == SZ_ERROR_PROGRESS,
+                id + ": progress callback error was not mapped to SZ_ERROR_PROGRESS");
+    }});
+    cases.push_back({"0432_lzma_encode_empty_input_flushes_range_coder","LZMA encoding an empty input flushes the range coder",[](const fs::path&){
+        using namespace makocode;
+        const std::string id = "0432_lzma_encode_empty_input_flushes_range_coder";
+        const u8 empty_source = 0u;
+        u8 output[16] = {};
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT output_size = sizeof(output);
+        SizeT properties_size = sizeof(properties);
+        SRes result = LzmaEncode(output, &output_size, &empty_source, 0u,
+                                 properties, &properties_size, nullptr,
+                                 &g_Alloc, &g_Alloc, 1u << 12u);
+        require(result == SZ_OK && output_size == 5u && properties_size == LZMA_PROPS_SIZE,
+                id + ": empty input did not produce a flushed range-coded stream");
+        require(std::all_of(output, output + output_size, [](u8 byte) { return byte == 0u; }),
+                id + ": empty input produced unexpected range-coder bytes");
+    }});
     cases.push_back({"0429_lzma_decoder_flushes_pending_match_at_limit","LZMA decoder flushes only the pending match bytes that fit",[](const fs::path&){
         using namespace makocode;
         const std::string id = "0429_lzma_decoder_flushes_pending_match_at_limit";
@@ -12677,6 +12925,219 @@ static std::vector<TestCase> build_cases() {
                     dictionary[14] == 0x5Au && dictionary[15] == 0x5Au &&
                     dictionary[16] == 0xA5u && dictionary[17] == 0xA5u,
                 id + ": pending match state or dictionary boundary changed");
+    }});
+    cases.push_back({"0430_border_dirt_releases_mask_for_invalid_images","Border dirt cleanup clears the output mask for invalid images",[](const fs::path&){
+        const std::string id = "0430_border_dirt_releases_mask_for_invalid_images";
+        unsigned char pixel = 255u;
+        const makocode::image::ImageBuffer invalid_images[] = {
+            {1u, 1u, nullptr},
+            {0u, 1u, &pixel},
+            {1u, 0u, &pixel}
+        };
+        for (makocode::image::ImageBuffer image : invalid_images) {
+            makocode::ByteBuffer mask;
+            require(mask.ensure(1u), id + ": could not allocate the mask fixture");
+            mask.size = 1u;
+            mask.data[0] = 0xA5u;
+            require(!makocode::remove_border_dirt(image, 200u, &mask) &&
+                        !mask.data && mask.size == 0u && mask.capacity == 0u,
+                    id + ": invalid image left a stale output mask");
+        }
+    }});
+    cases.push_back({"0431_match_finder_reuses_hash_allocation","MatchFinder reuses its hash allocation when recreated with the same size",[](const fs::path&){
+        using namespace MetadataTile;
+        const std::string id = "0431_match_finder_reuses_hash_allocation";
+        CMatchFinder finder = {};
+        MatchFinder_Construct(&finder);
+        require(MatchFinder_Create(&finder, 4096u, 32u, 16u, 16u, &g_Alloc),
+                id + ": initial match finder creation failed");
+        CLzRef* original_hash = finder.hash;
+        platform_allocation_sizes.clear();
+        minify_allocation_count = 0ul;
+        record_platform_allocation_sizes = true;
+        bool recreated = MatchFinder_Create(&finder, 4096u, 32u, 16u, 16u, &g_Alloc);
+        record_platform_allocation_sizes = false;
+        CLzRef* recreated_hash = finder.hash;
+        unsigned long allocations = minify_allocation_count;
+        MatchFinder_Free(&finder, &g_Alloc);
+        require(recreated && original_hash != nullptr && recreated_hash == original_hash &&
+                    allocations == 0ul && platform_allocation_sizes.empty(),
+                id + ": same-size recreation allocated a new buffer or hash table");
+    }});
+    cases.push_back({"0443_match_finder_normalizes_at_position_limit","MatchFinder normalizes offsets when its position reaches the limit",[](const fs::path&){
+        using namespace MetadataTile;
+        const std::string id = "0443_match_finder_normalizes_at_position_limit";
+        CMatchFinder finder = {};
+        CLzRef hashes[4];
+        finder.pos = 0xFFFFFFFFu;
+        finder.posLimit = 0xFFFFFFFFu;
+        finder.streamPos = 0xFFFFFFFFu;
+        finder.historySize = 4096u;
+        finder.hash = hashes;
+        finder.hashSizeSum = 2u;
+        finder.numSons = 2u;
+        finder.cyclicBufferSize = 2u;
+        finder.streamEndWasReached = 1u;
+        UInt32 subtract = MatchFinder_GetSubValue(&finder);
+        hashes[0] = subtract - 1u;
+        hashes[1] = subtract;
+        hashes[2] = subtract + 1u;
+        hashes[3] = 0xFFFFFFFFu;
+        MatchFinder_CheckLimits(&finder);
+        require(finder.pos == 0xFFFFFFFFu - subtract &&
+                    finder.streamPos == 0xFFFFFFFFu - subtract &&
+                    hashes[0] == 0u && hashes[1] == 0u &&
+                    hashes[2] == 1u && hashes[3] == 0xFFFFFFFFu - subtract,
+                id + ": position-limit check did not normalize offsets and match references");
+    }});
+    cases.push_back({"0444_histogram_handles_empty_dimensions",
+                      "Histogram reports zero counts for empty images",
+                      [](const fs::path&) {
+        const std::string id = "0444_histogram_handles_empty_dimensions";
+        unsigned char pixel = 77u;
+        const makocode::image::ImageBuffer images[] = {
+            {0u, 1u, &pixel},
+            {1u, 0u, &pixel},
+            {2u, 2u, nullptr}
+        };
+        for (const makocode::image::ImageBuffer& image : images) {
+            makocode::image::Histogram histogram;
+            std::memset(&histogram, 0xA5, sizeof(histogram));
+            makocode::image::compute_histogram(image, histogram);
+            require(histogram.average == 0u,
+                    id + ": empty image average is nonzero");
+            for (unsigned bin = 0u; bin < 256u; ++bin) {
+                require(histogram.bins[bin] == 0u,
+                        id + ": empty image histogram is nonzero");
+            }
+        }
+    }});
+    cases.push_back({"0445_cut_levels_preserve_one_sided_histograms",
+                      "Cut level analysis preserves the average when a histogram has no pixels on one side",
+                      [](const fs::path&) {
+        const std::string id = "0445_cut_levels_preserve_one_sided_histograms";
+        unsigned char lower_only_pixels[] = {0u, 0u, 1u};
+        unsigned char upper_only_pixels[] = {20u, 21u};
+        const makocode::image::ImageBuffer images[] = {
+            {3u, 1u, lower_only_pixels},
+            {2u, 1u, upper_only_pixels}
+        };
+        for (const makocode::image::ImageBuffer& image : images) {
+            makocode::image::Histogram histogram;
+            makocode::image::compute_histogram(image, histogram);
+            makocode::image::CutLevels levels = {255u, 255u};
+            require(makocode::image::analyze_cut_levels(histogram, 0.80, levels),
+                    id + ": cut-level analysis failed");
+            require(levels.global_cut == histogram.average &&
+                        levels.fill_cut == histogram.average,
+                    id + ": one-sided histogram changed the initial cut levels");
+        }
+    }});
+    cases.push_back({"0446_masked_bootstrap_free_stream_uses_payload_mask_offset",
+                      "Bootstrap-free password decoding unmasks payload symbols at their original stream offset",
+                      [](const fs::path&) {
+        const std::string id = "0446_masked_bootstrap_free_stream_uses_payload_mask_offset";
+        makocode::PaletteSymbolProfile profile;
+        std::vector<u8> source(333u);
+        for (usize i = 0u; i < source.size(); ++i) {
+            source[i] = (u8)((i * 47u + 19u) & 255u);
+        }
+        makocode::ByteBuffer encoded, decoded;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(
+                        profile, source.data(), source.size(), 0.1, 0u, 0u,
+                        "offset-password", 15u, encoded, summary, true),
+                id + ": protected bootstrap-free stream setup failed");
+        makocode::PaletteSymbolHeaderRecovery recovery;
+        recovery.available = true;
+        recovery.password_protected = true;
+        recovery.byte_count = source.size();
+        recovery.block_count = summary.block_count;
+        recovery.data_symbols_per_block = summary.block_data_symbols;
+        recovery.parity_symbols = summary.parity_symbols;
+        recovery.overlay_erasure_budget = summary.overlay_erasure_budget;
+        recovery.unknown_error_budget = summary.unknown_error_budget;
+        require(makocode::palette_symbol_decode_stream(
+                    profile, encoded, makocode::ByteBuffer(), "offset-password",
+                    15u, decoded, nullptr, nullptr, &recovery, false, true, nullptr) &&
+                    decoded.size == source.size() &&
+                    memcmp(decoded.data, source.data(), source.size()) == 0,
+                id + ": payload was not decoded with its original mask offset");
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, makocode::ByteBuffer(), "wrong-password",
+                    14u, decoded, nullptr, nullptr, &recovery, false, true, nullptr),
+                id + ": bootstrap-free stream accepted a wrong password");
+    }});
+    cases.push_back({"0461_palette_selector_rejects_biased_random_values",
+                      "Palette selector rejects out-of-range random values before modulo reduction",
+                      [](const fs::path&) {
+        const std::string id = "0461_palette_selector_rejects_biased_random_values";
+        u8 random_stream[1024u] = {};
+        write_le_u64(random_stream, 0u);
+        write_le_u64(random_stream + 8u, 254u);
+        u8 mask[253u] = {};
+        makocode::palette_symbol_selector_random_override = random_stream;
+        bool selected = makocode::palette_symbol_selector_mask(
+            0u, 0u, 253u, 1u, mask);
+        makocode::palette_symbol_selector_random_override = nullptr;
+        require(selected && mask[0] == 0u && mask[1] == 1u,
+                id + ": rejected random value biased the selected symbol index");
+    }});
+    cases.push_back({"0447_lzma_refreshes_alignment_prices_for_far_matches",
+                      "LZMA refreshes alignment prices after encoding many distinct far matches",
+                      [](const fs::path&) {
+        using namespace makocode;
+        const std::string id = "0447_lzma_refreshes_alignment_prices_for_far_matches";
+        u32 random_state = 0x7135A9C3u;
+        auto next_byte = [&]() -> u8 {
+            random_state = random_state * 1664525u + 1013904223u;
+            return (u8)(random_state >> 24u);
+        };
+        std::vector<u8> source;
+        std::array<std::array<u8, 64u>, 21u> blocks = {};
+        auto append_noise = [&](usize count) {
+            for (usize i = 0u; i < count; ++i) source.push_back(next_byte());
+        };
+        for (usize block = 0u; block < blocks.size(); ++block) {
+            append_noise(32u + block * 11u);
+            for (u8& byte : blocks[block]) {
+                byte = next_byte();
+                source.push_back(byte);
+            }
+        }
+        for (usize block = 0u; block < blocks.size(); ++block) {
+            append_noise(80u + block * 19u);
+            const auto& repeated = blocks[blocks.size() - block - 1u];
+            source.insert(source.end(), repeated.begin(), repeated.end());
+        }
+
+        CLzmaEncHandle encoder = LzmaEnc_Create(&g_Alloc);
+        require(encoder != nullptr, id + ": encoder allocation failed");
+        std::vector<u8> compressed(source.size() * 2u + 256u);
+        SizeT compressed_size = compressed.size();
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT properties_size = sizeof(properties);
+        SRes properties_result = LzmaEnc_WriteProperties(
+            encoder, properties, &properties_size);
+        SRes encode_result = LzmaEnc_MemEncode(
+            encoder, compressed.data(), &compressed_size, source.data(), source.size(),
+            nullptr, &g_Alloc, &g_Alloc);
+        UInt32 align_price_count = static_cast<CLzmaEnc*>(encoder)->alignPriceCount;
+        LzmaEnc_Destroy(encoder, &g_Alloc, &g_Alloc);
+        require(properties_result == SZ_OK && encode_result == SZ_OK,
+                id + ": LZMA encoding failed");
+        require(align_price_count < 16u,
+                id + ": alignment-price counter exceeded its refresh interval");
+
+        std::vector<u8> decoded(source.size());
+        SizeT decoded_size = decoded.size();
+        SizeT input_size = compressed_size;
+        ELzmaStatus status;
+        require(LzmaDecode(decoded.data(), &decoded_size, compressed.data(), &input_size,
+                           properties, properties_size, &status, &g_Alloc) == SZ_OK &&
+                    decoded_size == source.size() && decoded == source,
+                id + ": encoded far-match stream did not round-trip");
     }});
     return cases;
 }
@@ -12875,13 +13336,20 @@ int main(int argc, char** argv) {
                        test.id == "0137_secure_random_padding" ||
                        test.id == "0416_lzma_compress_propagates_allocator_failure" ||
                        test.id == "0417_lzma_compress_propagates_output_allocation_failure" ||
+                       test.id == "0428_lzma_compress_propagates_internal_allocation_failures" ||
                        test.id == "0419_stealth_encrypt_propagates_output_allocation_failure" ||
                        test.id == "0402_affine_tile_search_rejects_corrupt_payload" ||
                        test.id == "0300_decode_page_dimension_overrides" ||
                        test.id == "0319_uniform_region_excludes_metadata_header" ||
                        test.id == "0114_decode_blob_erasures" ||
                        test.id == "0129_palette_symbol_codec" ||
-                       test.id == "0160_directory_creation_race") {
+                       test.id == "0160_directory_creation_race" ||
+                       test.id == "0431_match_finder_reuses_hash_allocation" ||
+                       test.id == "0461_palette_selector_rejects_biased_random_values" ||
+                       test.id == "0448_ppm_loader_reports_file_read_failure" ||
+                       test.id == "0449_ppm_loader_rejects_empty_file" ||
+                       test.id == "0450_ppm_loader_grows_file_buffer" ||
+                       test.id == "0451_ppm_loader_closes_file_on_initial_allocation_failure") {
                 isolated_cases.push_back(&test);
             } else {
                 parallel_cases.push_back(test);
