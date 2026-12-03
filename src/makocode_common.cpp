@@ -134,25 +134,6 @@ static bool palette_symbol_irreducible_polynomial(u32 characteristic,
     return true;
 }
 
-static bool palette_symbol_prime_power(u32 palette_size,
-                                       u32& characteristic,
-                                       u32& palette_digit_degree) {
-    characteristic = 0u;
-    palette_digit_degree = 0u;
-    for (u32 candidate = 2u; candidate <= palette_size; ++candidate) {
-        if (palette_size % candidate) continue;
-        if (!palette_symbol_is_prime(candidate)) return false;
-        characteristic = candidate;
-        u32 remaining = palette_size;
-        while (remaining % candidate == 0u) {
-            remaining /= candidate;
-            ++palette_digit_degree;
-        }
-        return remaining == 1u;
-    }
-    return false;
-}
-
 bool palette_symbol_profile(u32 palette_size, PaletteSymbolProfile& profile) {
     profile = PaletteSymbolProfile();
     if (palette_size < 2u || palette_size > 16u) return false;
@@ -161,8 +142,19 @@ bool palette_symbol_profile(u32 palette_size, PaletteSymbolProfile& profile) {
     if (pattern_count < 3u || pattern_count > 0x100000000ull) return false;
     u32 characteristic = 0u;
     u32 palette_digit_degree = 0u;
-    bool full_pattern = palette_symbol_prime_power(palette_size, characteristic,
-                                                   palette_digit_degree);
+    bool full_pattern = false;
+    for (u32 candidate = 2u; candidate <= palette_size; ++candidate) {
+        if (palette_size % candidate) continue;
+        if (!palette_symbol_is_prime(candidate)) break;
+        characteristic = candidate;
+        u32 remaining = palette_size;
+        while (remaining % candidate == 0u) {
+            remaining /= candidate;
+            ++palette_digit_degree;
+        }
+        full_pattern = remaining == 1u;
+        break;
+    }
     u64 field_order = 0u;
     u32 field_degree = 1u;
     u8 polynomial[32] = {};
@@ -3051,7 +3043,7 @@ static UInt32 Bt4_MatchFinder_GetMatches(CMatchFinder *p, UInt32 *distances)
   delta2 = p->pos - p->hash[                hash2Value];
   delta3 = p->pos - p->hash[kFix3HashSize + hash3Value];
   curMatch = p->hash[kFix4HashSize + hashValue];
-  
+
   p->hash[                hash2Value] =
   p->hash[kFix3HashSize + hash3Value] =
   p->hash[kFix4HashSize + hashValue] = p->pos;
@@ -3259,7 +3251,7 @@ static int MY_FAST_CALL LzmaDec_DecodeReal(CLzmaDec *p, SizeT limit, const Byte 
   Byte *dic = p->dic;
   SizeT dicBufSize = p->dicBufSize;
   SizeT dicPos = p->dicPos;
-  
+
   UInt32 processedPos = p->processedPos;
   UInt32 checkDicSize = p->checkDicSize;
   unsigned len = 0;
@@ -3443,7 +3435,7 @@ static int MY_FAST_CALL LzmaDec_DecodeReal(CLzmaDec *p, SizeT limit, const Byte 
             {
               NORMALIZE
               range >>= 1;
-              
+
               {
                 UInt32 t;
                 code -= range;
@@ -3476,12 +3468,7 @@ static int MY_FAST_CALL LzmaDec_DecodeReal(CLzmaDec *p, SizeT limit, const Byte 
         rep2 = rep1;
         rep1 = rep0;
         rep0 = distance + 1;
-        if (checkDicSize == 0)
-        {
-          if (distance >= processedPos)
-            return SZ_ERROR_DATA;
-        }
-        else if (distance >= checkDicSize)
+        if (checkDicSize != 0 && distance >= checkDicSize)
           return SZ_ERROR_DATA;
         state = (state < kNumStates + kNumLitStates) ? kNumLitStates : kNumLitStates + 3;
         /* state = kLiteralNextStatesDec[state]; */
@@ -3658,15 +3645,6 @@ static ELzmaDummy LzmaDec_TryDummy(const CLzmaDec *p, const Byte *buf, SizeT inS
             UPDATE_1_CHECK;
           }
         }
-        else
-        {
-          UPDATE_1_CHECK;
-          prob = probs + IsRepG1 + state;
-          IF_BIT_0_CHECK(prob)
-          {
-            UPDATE_0_CHECK;
-          }
-        }
         state = kNumStates;
         prob = probs + RepLenCoder;
       }
@@ -3797,7 +3775,7 @@ SRes LzmaDec_DecodeToDic(CLzmaDec *p, SizeT dicLimit, const Byte *src, SizeT *sr
   SizeT inSize = *srcLen;
   (*srcLen) = 0;
   LzmaDec_WriteRem(p, dicLimit);
-  
+
   *status = LZMA_STATUS_NOT_SPECIFIED;
 
   for (;;)
@@ -3826,7 +3804,7 @@ SRes LzmaDec_DecodeToDic(CLzmaDec *p, SizeT dicLimit, const Byte *src, SizeT *sr
 
       if (p->needInitState)
         LzmaDec_InitStateReal(p);
-  
+
       {
         SizeT processed;
         const Byte *bufLimit;
@@ -3881,7 +3859,7 @@ SRes LzmaDecode(Byte *dest, SizeT *destLen, const Byte *src, SizeT *srcLen,
   p.dicBufSize = outSize;
 
   LzmaDec_Init(&p);
-  
+
   *srcLen = inSize;
   res = LzmaDec_DecodeToDic(&p, outSize, src, srcLen, status);
 
@@ -4018,7 +3996,7 @@ void LzmaEnc_FastPosInit(Byte *g_FastPos)
   int c = 2, slotFast;
   g_FastPos[0] = 0;
   g_FastPos[1] = 1;
-  
+
   for (slotFast = 2; slotFast < kNumLogBits * 2; slotFast++)
   {
     UInt32 k = (1 << ((slotFast >> 1) - 1));
@@ -4167,7 +4145,7 @@ typedef struct _CLzmaEnc
 
   CMatchFinder matchFinderBase;
 
-  
+
   UInt32 optimumEndIndex;
   UInt32 optimumCurrentIndex;
 
@@ -4175,7 +4153,7 @@ typedef struct _CLzmaEnc
   UInt32 numPairs;
   UInt32 numAvail;
   COptimal opt[kNumOpts];
-  
+
   #ifndef LZMA_LOG_BSR
   Byte g_FastPos[1 << kNumLogBits];
   #endif
@@ -4209,7 +4187,7 @@ typedef struct _CLzmaEnc
   CLzmaProb posSlotEncoder[kNumLenToPosStates][1 << kNumPosSlotBits];
   CLzmaProb posEncoders[kNumFullDistances - kEndPosModelIndex];
   CLzmaProb posAlignEncoder[1 << kNumAlignBits];
-  
+
   CLenPriceEnc lenEnc;
   CLenPriceEnc repLenEnc;
 
@@ -4675,10 +4653,10 @@ static UInt32 Backward(CLzmaEnc *p, UInt32 *backRes, UInt32 cur)
     {
       UInt32 posPrev = posMem;
       UInt32 backCur = backMem;
-      
+
       backMem = p->opt[posPrev].backPrev;
       posMem = p->opt[posPrev].posPrev;
-      
+
       p->opt[posPrev].backPrev = backCur;
       p->opt[posPrev].posPrev = cur;
       cur = posPrev;
@@ -4709,14 +4687,8 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
     return lenRes;
   }
   p->optimumCurrentIndex = p->optimumEndIndex = 0;
-  
-  if (p->additionalOffset == 0)
-    mainLen = ReadMatchDistances(p, &numPairs);
-  else
-  {
-    mainLen = p->longestMatchLength;
-    numPairs = p->numPairs;
-  }
+
+  mainLen = ReadMatchDistances(p, &numPairs);
 
   numAvail = p->numAvail;
   if (numAvail < 2)
@@ -4895,6 +4867,7 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
     position++;
     curOpt = &p->opt[cur];
     posPrev = curOpt->posPrev;
+    state = p->opt[posPrev - (curOpt->prev1IsChar ? 1u : 0u)].state;
     if (curOpt->prev1IsChar)
     {
       posPrev--;
@@ -4906,12 +4879,8 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
         else
           state = kMatchNextStates[state];
       }
-      else
-        state = p->opt[posPrev].state;
       state = kLiteralNextStates[state];
     }
-    else
-      state = p->opt[posPrev].state;
     if (posPrev == cur - 1)
     {
       if (IsShortRep(curOpt))
@@ -4989,7 +4958,7 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
 
     matchPrice = curPrice + GET_PRICE_1(p->isMatch[state][posState]);
     repMatchPrice = matchPrice + GET_PRICE_1(p->isRep[state]);
-    
+
     if (matchByte == curByte && !(nextOpt->posPrev < cur && nextOpt->backPrev == 0))
     {
       UInt32 shortRepPrice = repMatchPrice + GetRepLen1Price(p, state, posState);
@@ -5041,10 +5010,10 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
       }
       while (--lenTest >= 2);
       lenTest = lenTestTemp;
-      
+
       if (repIndex == 0)
         startLen = lenTest + 1;
-        
+
       /* if (_maxMode) */
       {
         UInt32 lenTest2 = lenTest + 1;
@@ -5123,7 +5092,7 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
           curAndLenPrice += p->distancesPrices[lenToPosState][curBack];
         else
           curAndLenPrice += p->posSlotPrices[lenToPosState][posSlot] + p->alignPrices[curBack & kAlignMask];
-        
+
         opt = &p->opt[cur + lenTest];
         if (curAndLenPrice < opt->price)
         {
@@ -5157,7 +5126,7 @@ static UInt32 GetOptimum(CLzmaEnc *p, UInt32 position, UInt32 *backRes)
             nextRepMatchPrice = curAndLenCharPrice +
                 GET_PRICE_1(p->isMatch[state2][posStateNext]) +
                 GET_PRICE_1(p->isRep[state2]);
-            
+
             /* for (; lenTest2 >= 2; lenTest2--) */
             {
               UInt32 offset = cur + lenTest + 1 + lenTest2;
@@ -5400,7 +5369,7 @@ static SRes LzmaEnc_CodeOneBlock(CLzmaEnc *p)
         pos -= LZMA_NUM_REPS;
         GetPosSlot(pos, posSlot);
         RcTree_Encode(&p->rc, p->posSlotEncoder[GetLenToPosState(len)], kNumPosSlotBits, posSlot);
-        
+
         if (posSlot >= kStartPosModelIndex)
         {
           UInt32 footerBits = ((posSlot >> 1) - 1);
@@ -6717,42 +6686,35 @@ bool lzma_compress(const u8* input,
         dictionary_size <<= 1u;
     }
     if (dictionary_size > (1u << 27u)) dictionary_size = 1u << 27u;
-    while (true) {
-        usize avail_usize = output.capacity - header;
-        size_t available = (size_t)avail_usize;
-        size_t dest_len = available;
-        size_t src_len = (size_t)length;
-        props_size = LZMA_PROPS_SIZE;
-        int status = LzmaCompress(output.data + header,
-                                  &dest_len,
-                                  source,
-                                  src_len,
-                                  props,
-                                  &props_size,
-                                  dictionary_size);
-        if (status == SZ_OK) {
-            u32 encoded_dictionary_size = (u32)props[1] |
-                                          ((u32)props[2] << 8u) |
-                                          ((u32)props[3] << 16u) |
-                                          ((u32)props[4] << 24u);
-            u32 fixed_dictionary_size = (u32)LZMA_FIXED_PROPERTIES[1] |
-                                       ((u32)LZMA_FIXED_PROPERTIES[2] << 8u) |
-                                       ((u32)LZMA_FIXED_PROPERTIES[3] << 16u) |
-                                       ((u32)LZMA_FIXED_PROPERTIES[4] << 24u);
-            if (props[0] != LZMA_FIXED_PROPERTIES[0] ||
-                encoded_dictionary_size == 0u ||
-                encoded_dictionary_size > fixed_dictionary_size) return false;
-            if (include_uncompressed_size) {
-                write_le_u64(output.data, (u64)length);
-            }
-            output.size = header + dest_len;
-            return true;
-        }
-        if (status != SZ_ERROR_OUTPUT_EOF) {
-            return false;
-        }
-        return false;
+    usize avail_usize = output.capacity - header;
+    size_t available = (size_t)avail_usize;
+    size_t dest_len = available;
+    size_t src_len = (size_t)length;
+    props_size = LZMA_PROPS_SIZE;
+    int status = LzmaCompress(output.data + header,
+                              &dest_len,
+                              source,
+                              src_len,
+                              props,
+                              &props_size,
+                              dictionary_size);
+    if (status != SZ_OK) return false;
+    u32 encoded_dictionary_size = (u32)props[1] |
+                                  ((u32)props[2] << 8u) |
+                                  ((u32)props[3] << 16u) |
+                                  ((u32)props[4] << 24u);
+    u32 fixed_dictionary_size = (u32)LZMA_FIXED_PROPERTIES[1] |
+                                ((u32)LZMA_FIXED_PROPERTIES[2] << 8u) |
+                                ((u32)LZMA_FIXED_PROPERTIES[3] << 16u) |
+                                ((u32)LZMA_FIXED_PROPERTIES[4] << 24u);
+    if (props[0] != LZMA_FIXED_PROPERTIES[0] ||
+        encoded_dictionary_size == 0u ||
+        encoded_dictionary_size > fixed_dictionary_size) return false;
+    if (include_uncompressed_size) {
+        write_le_u64(output.data, (u64)length);
     }
+    output.size = header + dest_len;
+    return true;
 }
 
 bool lzma_decompress(const u8* input,
@@ -8669,20 +8631,20 @@ static bool rs_decode_block(u8* block,
 namespace MetadataTile {
     using namespace makocode;
 
-    
+
     static thread_local u32 g_decode_palette_override_count = 0u;
 
     // Scratch sampling window. The encoded metadata footprint is derived from
     // its content; this size is only used by the existing scan samplers.
-    
-    
-    
-    
-    
-    
-    
-    
-    
+
+
+
+
+
+
+
+
+
 
     u32 palette_tag_x0(u32 palette_count) {
         return (TILE_SIDE - (palette_count + 1u)) / 2u;
@@ -8691,7 +8653,7 @@ namespace MetadataTile {
     u32 tag_marker_x0() {
         return (TILE_SIDE - 8u) / 2u;
     }
-    
+
 
     static bool write_compact_u16(BitWriter& writer, u32 value, bool zero_short = false) {
         if (value > 0xFFFFu) return false;
@@ -8862,7 +8824,7 @@ namespace MetadataTile {
         return true;
     }
 
-    
+
 
     static bool makocode_tag_bit(u32 index) {
         if (index >= 32u) return false;
@@ -9062,7 +9024,7 @@ namespace MetadataTile {
         return true;
     }
 
-    
+
 
     static bool derive_schema_payload_layout(Values& values) {
         if (values.schema_version != TILE_SCHEMA_VERSION ||
@@ -9352,7 +9314,7 @@ namespace MetadataTile {
         return true;
     }
 
-    
+
 
     Placement compute_center_tile_placement(u32 width_pixels,
                                                    u32 data_height_pixels) {
@@ -10484,7 +10446,7 @@ namespace MetadataTile {
         return true;
     }
 
-    
+
 
     static u32 infer_footer_rows_from_affine(const Values& values,
                                              const AffineParams& affine,
@@ -11096,7 +11058,14 @@ namespace MetadataTile {
                 base_center_x = active_center_x;
                 base_center_y = active_center_y;
             }
+
         }
+
+
+
+
+
+
 
         // Estimate pixels-per-module from the caller's logical size hint when available.
         double pitch_guess = 1.0;
@@ -11115,16 +11084,9 @@ namespace MetadataTile {
                     sy = active_sy;
                 }
             }
+
+
             pitch_guess = 0.5 * (sx + sy);
-        } else {
-            u64 logical_guess = estimate_square_page_from_image(width_pixels, height_pixels);
-            if (logical_guess > 0u) {
-                logical_page_width_guess = logical_guess;
-                logical_page_height_guess = logical_guess;
-                double sx = (double)width_pixels / (double)logical_guess;
-                double sy = (double)height_pixels / (double)logical_guess;
-                pitch_guess = 0.5 * (sx + sy);
-            }
         }
         if (!(pitch_guess > 0.0)) pitch_guess = 1.0;
         const bool compact_image_search = width_pixels < 512u && height_pixels < 512u;
@@ -11233,7 +11195,7 @@ namespace MetadataTile {
                        fabs(predicted_height - (double)height_pixels) <= height_tolerance;
             }
 
-            return true;
+            return false;
         };
         auto affine_metadata_plausible = [&](const Values& values) -> bool {
             return values.page_bits > 0u;
@@ -12418,6 +12380,7 @@ namespace MetadataTile {
                 }
             }
 
+
         }
         double fast_pitch_span = 0.75;
         int fast_pitch_steps = (int)ceil(fast_pitch_span / 0.025);
@@ -13196,7 +13159,7 @@ static bool map_rgb_to_custom_symbol(const ImageMappingConfig& mapping,
             }
         }
     }
-    
+
     symbol_out = best_index;
     return true;
 }
@@ -14379,8 +14342,8 @@ static bool auto_detect_rotation_from_fiducials(const double* centers_x,
 
     // If metadata tile provided an affine pitch, force scale to that pitch (pixels per module).
     // Defer calling until analysis_width/height exist.
-    
-    
+
+
     double computed_width = scale_x * (double)expected_width;
     double computed_height = scale_y * (double)expected_height;
     if (expected_width > 0u && computed_width > 0.0) {
@@ -15446,6 +15409,9 @@ static bool detect_uniform_payload_regions(const u8* symbols,
                     }
                 }
             }
+
+
+
         }
     }
     for (usize i = 0u; i < cell_count; ++i) {
@@ -15869,7 +15835,7 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
             }
         }
         if (uniform_image) {
-            
+
             return false;
         }
     }
@@ -17103,7 +17069,7 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
     if (!native_tile_available && !tile_affine_hint_available &&
         width <= 0xFFFFFFFFull &&
         height <= 0xFFFFFFFFull) {
-        
+
         u32 tile_width_hint = (state.has_page_width_pixels && state.page_width_pixels_value <= 0xFFFFFFFFull)
                                   ? (u32)state.page_width_pixels_value
                                   : 0u;
@@ -17325,14 +17291,14 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
                 apply_metadata_tile_metadata(state, tile_values, tile_palette_text);
                 tile_affine_hint = found_affine;
                 tile_affine_hint_available = true;
-                
+
             }
-        } 
+        }
     }
 
     if (!tile_available) {
         // Without a metadata tile, the page layout cannot be recovered.
-        
+
         console_line(2, "decode: metadata tile missing; aborting (no metadata available)");
         return false;
     }
@@ -17672,7 +17638,7 @@ struct RotationEstimateCandidate {
             if (rounded >= 1.0 && fabs(scale_avg - rounded) < integer_snap_tolerance) {
                 candidate.width  = (u64)(rounded * (double)expected_width_px  + 0.5);
                 candidate.height = (u64)(rounded * (double)expected_height_px + 0.5);
-                
+
             }
         }
     };
@@ -17711,7 +17677,7 @@ struct RotationEstimateCandidate {
                                       auto_width,
                                       auto_height,
                                       auto_margin);
-            
+
         }
     }
     bool rotation_metadata_present = state.has_rotation_width && state.has_rotation_height;
@@ -18089,7 +18055,7 @@ struct RotationEstimateCandidate {
             state.has_rotation_margin = true;
             state.rotation_margin_value = (forced_margin > 0.0) ? forced_margin : 0.0;
             refresh_rotation_state();
-            
+
         }
     }
     // Snap near-integral small angles to reduce run-to-run drift in marginal rotation estimates.
@@ -18108,7 +18074,7 @@ struct RotationEstimateCandidate {
             state.has_rotation_margin = true;
             state.rotation_margin_value = (forced_margin > 0.0) ? forced_margin : 0.0;
             refresh_rotation_state();
-            
+
         }
     }
     recompute_skew_flags();
@@ -18722,7 +18688,7 @@ struct RotationEstimateCandidate {
     u64 analysis_width = has_rotation ? (u64)rotation_width : width;
     u64 analysis_height = has_rotation ? (u64)rotation_height : height;
 
-    
+
     if (width_known && expected_width) {
         double ratio_x = (double)analysis_width / (double)expected_width;
         if (!(ratio_x > 0.0)) return false;
@@ -18818,7 +18784,7 @@ struct RotationEstimateCandidate {
         }
     }
     u64 data_height = logical_height - footer_rows;
-    
+
     makocode::ByteBuffer fiducial_mask;
     u64 reserved_data_pixels = 0u;
     if (!state.has_encoded_tile || !state.encoded_tile.overwrite_layout) {
@@ -23131,7 +23097,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     if (!palette_symbol_mode && expected_capacity != bits_per_page) {
         return false;
     }
-    
+
     // Select colors for the footer text and background.
     u8 footer_text_rgb[3] = {0u, 0u, 0u};
     u8 footer_background_rgb[3] = {255u, 255u, 255u};

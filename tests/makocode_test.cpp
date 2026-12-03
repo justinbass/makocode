@@ -4157,6 +4157,10 @@ static void metadata_tile_format_case(){
                 exact_ratio_profile, smallest_subnormal, exact_ratio_parity) &&
                 exact_ratio_parity == 2u,
             "subnormal ECC redundancy did not select minimum even parity");
+    require(makocode::palette_symbol_parity_for_redundancy(
+                exact_ratio_profile, 0x1p52, exact_ratio_parity) &&
+                exact_ratio_parity == exact_ratio_profile.block_length - 1u,
+            "large ECC redundancy did not saturate at the profile's maximum parity");
     MetadataTile::Values rank_values;rank_values.metadata_square_side=21u;rank_values.metadata_square_x0=13u;rank_values.metadata_square_y0=20u;rank_values.metadata_tag_y0=8u;rank_values.metadata_length_prefix_bits=1u;rank_values.metadata_symbol_count=1u;
     MetadataTile::Placement rank_placement=MetadataTile::compute_center_tile_placement(80u,80u);makocode::ByteBuffer rank_mask;require(rank_mask.ensure(80u*80u),"metadata rank mask allocation failed");rank_mask.size=80u*80u;memset(rank_mask.data,0,rank_mask.size);
     u8 active_metadata_cells[MetadataTile::TILE_SIDE*MetadataTile::TILE_SIDE]={};u8 guarded_metadata_cells[MetadataTile::TILE_SIDE*MetadataTile::TILE_SIDE]={};u32 marker_local_x=MetadataTile::tag_marker_x0(),marker_local_y=rank_values.metadata_tag_y0+1u;active_metadata_cells[(usize)marker_local_y*MetadataTile::TILE_SIDE+marker_local_x]=1u;active_metadata_cells[(usize)rank_values.metadata_square_y0*MetadataTile::TILE_SIDE+rank_values.metadata_square_x0]=1u;active_metadata_cells[(usize)rank_values.metadata_square_y0*MetadataTile::TILE_SIDE+rank_values.metadata_square_x0+1u]=1u;
@@ -10225,6 +10229,71 @@ static std::vector<TestCase> build_cases() {
                 "0413_lzma_rejects_truncated_size_header: accepted a truncated size header");
         require(output.size == 0u && consumed_bytes == 0u,
                 "0413_lzma_rejects_truncated_size_header: returned output for an incomplete header");
+    }});
+    cases.push_back({"0513_lzma_roundtrips_reused_match_distances","LZMA round-trips data with two repeatedly reused distances",[](const fs::path&){
+        const std::string id = "0513_lzma_roundtrips_reused_match_distances";
+        using namespace MetadataTile;
+        u8 blocks[2][512];
+        u32 state = 0x8f31a2c7u;
+        for (u32 block = 0u; block < 2u; ++block) {
+            for (u32 i = 0u; i < sizeof(blocks[block]); ++i) {
+                state = state * 1664525u + 1013904223u;
+                blocks[block][i] = (u8)(state >> 24u);
+            }
+        }
+        std::vector<u8> payload(16384u);
+        for (usize offset = 0u; offset < payload.size(); offset += sizeof(blocks[0])) {
+            u32 block = (u32)((offset / sizeof(blocks[0])) & 1u);
+            memcpy(payload.data() + offset, blocks[block], sizeof(blocks[block]));
+        }
+        makocode::ByteBuffer compressed, decoded;
+        require(makocode::lzma_compress(payload.data(), payload.size(), compressed, true),
+                id + ": compression failed");
+        require(makocode::lzma_decompress(compressed.data, compressed.size * 8u,
+                                          decoded, MetadataTile::LZMA_SIZE_FROM_HEADER,
+                                          false, nullptr, false),
+                id + ": decompression failed");
+        require(decoded.size == payload.size() &&
+                    memcmp(decoded.data, payload.data(), payload.size()) == 0,
+                id + ": repeated-distance payload changed during round-trip");
+
+        std::vector<u8> raw_compressed(payload.size() + 1024u);
+        SizeT raw_compressed_size = raw_compressed.size();
+        u8 properties[LZMA_PROPS_SIZE] = {};
+        SizeT properties_size = sizeof(properties);
+        require(makocode::LzmaCompress(raw_compressed.data(), &raw_compressed_size,
+                                       payload.data(), payload.size(), properties,
+                                       &properties_size, 0) == SZ_OK,
+                id + ": low-level compression failed");
+        CLzmaDec decoder = {};
+        decoder.prop.lc = 3u;
+        decoder.prop.lp = 0u;
+        decoder.prop.pb = 2u;
+        decoder.prop.dicSize = 1u;
+        decoder.numProbs = 1846u + (768u << (decoder.prop.lc + decoder.prop.lp));
+        std::vector<UInt16> probabilities(decoder.numProbs);
+        decoder.probs = probabilities.data();
+        std::vector<u8> bounded_output(payload.size());
+        decoder.dic = bounded_output.data();
+        decoder.dicBufSize = bounded_output.size();
+        LzmaDec_Init(&decoder);
+        ELzmaStatus status = LZMA_STATUS_NOT_SPECIFIED;
+        SRes result = SZ_OK;
+        usize input_offset = 0u;
+        while (result == SZ_OK && input_offset < raw_compressed_size &&
+               decoder.dicPos < bounded_output.size()) {
+            SizeT input_size = raw_compressed_size - input_offset;
+            if (input_size > 8u) input_size = 8u;
+            SizeT consumed = input_size;
+            result = LzmaDec_DecodeToDic(
+                &decoder, bounded_output.size(), raw_compressed.data() + input_offset,
+                &consumed, &status);
+            input_offset += consumed;
+            require(consumed > 0u || result != SZ_OK,
+                    id + ": streaming decoder stalled before reaching the dictionary check");
+        }
+        require(result == SZ_ERROR_DATA,
+                id + ": decoder accepted a match beyond its configured dictionary");
     }});
     cases.push_back({"0414_lzma_rejects_fractional_stream_bits","LZMA decoding rejects streams with a partial trailing byte",[](const fs::path&){
         const std::string payload = "byte-aligned LZMA fixture";
