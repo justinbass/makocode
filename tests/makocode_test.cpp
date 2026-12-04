@@ -17,6 +17,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -39,12 +40,23 @@
 #include <thread>
 #include <iterator>
 #include <tuple>
+#include <utility>
 #include <vector>
 #include <poll.h>
 
 static unsigned long minify_allocation_count=0;
 static unsigned long minify_allocation_failure_at=0;
 static unsigned long minify_allocation_failure_size=0;
+namespace makocode { bool makocode_test_fail_stealth_random=false; }
+unsigned int makocode_test_archive_add_file_calls=0u;
+unsigned int makocode_test_archive_add_file_fail_at=0u;
+unsigned int makocode_test_archive_finalize_calls=0u;
+unsigned int makocode_test_archive_finalize_fail_at=0u;
+unsigned int makocode_test_normalize_path_calls=0u;
+unsigned int makocode_test_normalize_path_fail_at=0u;
+bool makocode_test_force_ecc_minimum_unavailable=false;
+bool makocode_test_force_ecc_fill_unavailable=false;
+uint64_t makocode_test_encode_fill_size_limit=UINT64_MAX;
 static unsigned long minify_4096_allocation_count=0;
 static bool record_platform_allocation_sizes=false;
 static std::vector<size_t> platform_allocation_sizes;
@@ -2579,6 +2591,16 @@ static void secure_random_padding_case() {
             memcmp(first.data, second.data, first.size) != 0,
             "padding repeated across independent random fills");
 
+    fs::path work=make_work_dir("0137_secure_random_padding");
+    fs::path diagnostics=work/"encode_random_failure.txt";
+    int saved_stderr=dup(STDERR_FILENO);
+    int diagnostic_fd=open(diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,
+            "could not capture encode secure-random diagnostics");
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,
+            "could not redirect encode secure-random diagnostics");
+    close(diagnostic_fd);
+
     struct rlimit saved_limit = {};
     require(getrlimit(RLIMIT_NOFILE, &saved_limit) == 0,
             "could not read descriptor limit for secure-random failure case");
@@ -2606,14 +2628,30 @@ static void secure_random_padding_case() {
         }
         exhausted_fds.push_back(fd);
     }
+    std::vector<std::string> encode_options={
+        "--password-cli=secure-random-password",
+        "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+        "--page-width=1000","--page-height=1000"};
+    std::vector<char*> encode_argv;encode_argv.reserve(encode_options.size());
+    for(std::string& option:encode_options)encode_argv.push_back(const_cast<char*>(option.c_str()));
+    bool was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    int encode_random_status=command_encode((int)encode_argv.size(),encode_argv.data());
+    makocode_test_quiet_stderr=was_quiet;
     makocode::ByteBuffer failed;
     bool random_succeeded = makocode::stealth_fill_random(failed, 32u);
     for (size_t i = 0u; i < exhausted_fds.size(); ++i) close(exhausted_fds[i]);
     bool restored_limit = setrlimit(RLIMIT_NOFILE, &saved_limit) == 0;
+    int restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
     require(reached_descriptor_limit,
             "secure-random failure case did not reach the descriptor limit");
     require(restored_limit,
             "could not restore descriptor limit after secure-random failure case");
+    require(restore_stderr_status>=0&&encode_random_status==1&&
+                read_file(diagnostics)==
+                    "encode: failed to generate per-archive symbol salt\n",
+            "encoder did not propagate an OS secure-random failure");
     require(!random_succeeded && failed.size == 0u && failed.data == nullptr,
             "secure-random failure did not release output and report failure");
 }
@@ -2638,7 +2676,8 @@ static void interactive_password_case() {
          "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},
         {{"Password: ", ""}}, true, &terminal_restored);
     require(cancelled.status != 0 &&
-            cancelled.out.find("password input failed") != std::string::npos,
+            cancelled.out.find("password input failed") != std::string::npos &&
+            cancelled.out.find("encode:") == std::string::npos,
             id + ": cancelling password prompt did not abort password entry");
     require(terminal_restored,
             id + ": password prompt cancellation did not restore terminal settings");
@@ -2926,6 +2965,8 @@ static void prefix_ends_encoded_case(){
     compare_files(payload,decoded/"payload.bin",id);
 }
 
+static MetadataTile::Values extract_tile_values(const fs::path& path);
+
 static void metadata_pages_case(){
     const std::string id="0123_metadata_pages";fs::path work=make_work_dir(id);fs::path payload=work/"payload.bin";
     unsigned seed=case_seed("metadata_pages/payload");generate_bytes(work,payload,3000,seed,"payload");std::string payload_bytes=read_file(payload);
@@ -2945,6 +2986,26 @@ static void metadata_pages_case(){
         std::istringstream lines(decoded.out);std::string line;int current=0;std::vector<int> observed;
         while(std::getline(lines,line)){if(line.rfind("page ",0)==0)current=std::atoi(line.c_str()+5);if(line.rfind("metadata tile_schema ",0)==0)observed.push_back(current);}
         require(observed==selection.pages,id+": selected metadata tile pages differ");
+    }
+    for(const char* selection:{"all","1"}){
+        fs::path out=work/(std::string("automatic_")+selection);fs::create_directories(out);
+        auto encoded=run_cli(work,{"encode","--input=payload.bin","--output-dir="+out.string(),
+            std::string("--prefix=automatic_")+selection,std::string("--metadata-pages=")+selection},
+            std::string("automatic_")+selection,payload);
+        expect_success(encoded,id+" automatic dimensions "+selection);
+        auto pages=ppm_paths(out,std::string("automatic_")+selection);
+        require(pages.size()==1u,id+": automatic metadata fixture should fit on one page");
+        MetadataTile::Values tile=extract_tile_values(pages.front());
+        makocode::PaletteSymbolProfile profile;
+        require(makocode::palette_symbol_profile(tile.palette_count,profile),
+                id+": automatic metadata profile is invalid");
+        u64 source_symbols=makocode::palette_symbol_count_for_bytes(
+            profile,(usize)tile.ecc_original_bytes);
+        u64 expected_symbols=source_symbols+tile.ecc_block_count*(u64)tile.ecc_parity;
+        if(std::strcmp(selection,"1")==0)
+            expected_symbols+=makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS;
+        require(tile.page_bits==expected_symbols*32u,
+                id+": automatic metadata bootstrap selection changed page_bits");
     }
 }
 
@@ -3272,14 +3333,45 @@ static void hidden_volumes_case(){
             require(!fs::exists(hidden_out/"visible.bin")&&!fs::exists(hidden_out/"hidden_tree"),id+" filler-only output "+name);
         }
     }
+    fs::path separated_pages_dir=source/"separated_pages";
+    std::string separated_random=random_for("separated_cli_forms");
+    const std::string separated_visible_password="visible test password";
+    const std::string separated_hidden_password="hidden test password";
+    std::transform(separated_random.begin(),separated_random.end(),separated_random.begin(),
+                   [](unsigned char ch){return static_cast<char>(std::toupper(ch));});
+    auto separated_encode=run_cli(source,{"encode","--input",visible.filename().string(),
+        "--page-width=1000","--page-height=1000","--output-dir="+separated_pages_dir.string(),
+        "--prefix=separated","--hidden","0.5","--hidden-input","hidden_tree",
+        "--hidden-password-cli",separated_hidden_password,"--password-cli",separated_visible_password,
+        "--random-data",separated_random,"--ecc","0.5","--overlay-fraction","0.1",
+        "--overlay-ppm="+overlay.string(),"--overlay-pages=all"},"separated_cli_forms");
+    expect_success(separated_encode,id+" separate-value CLI forms");
+    auto separated_pages=ppm_paths(separated_pages_dir,"separated");
+    require(!separated_pages.empty(),id+": separate-value encode emitted no pages");
+    fs::path separated_visible_out=source/"separated_visible",separated_hidden_out=source/"separated_hidden";
+    fs::create_directories(separated_visible_out);fs::create_directories(separated_hidden_out);
+    auto separated_visible_decode=run_cli(source,decode_file_args(separated_pages,separated_visible_out,
+        {"--password-cli="+separated_visible_password}),"separated_visible_decode");
+    expect_success(separated_visible_decode,id+" separate-value visible decode");
+    compare_files(visible,separated_visible_out/"visible.bin",id+" separate-value visible payload");
+    auto separated_hidden_decode=run_cli(source,decode_file_args(separated_pages,separated_hidden_out,
+        {"--password-cli="+separated_hidden_password}),"separated_hidden_decode");
+    expect_success(separated_hidden_decode,id+" separate-value hidden decode");
+    compare_files(secret,separated_hidden_out/"hidden_tree/nested/secret.bin",id+" separate-value hidden payload");
+    fs::path separate_fill_dir=source/"separate_fill_pages";
+    auto separate_fill=run_cli(source,{"encode","--input",visible.string(),"--page-width=1000",
+        "--page-height=1000","--output-dir="+separate_fill_dir.string(),"--prefix=fill",
+        "--ecc","fill","--fill-pages","2"},"separate_fill_pages");
+    expect_success(separate_fill,id+" separate fill-pages syntax");
+    require(ppm_paths(separate_fill_dir,"fill").size()==2u,id+": separate fill-pages option did not emit two pages");
     struct Reject {
-        const char* name;
-        const char* message;
+        std::string name;
+        std::string message;
         std::vector<std::string> args;
 
-        Reject(const char* name_value, const char* message_value,
+        Reject(std::string name_value, std::string message_value,
                std::vector<std::string> args_value)
-            : name(name_value), message(message_value), args(args_value) {}
+            : name(std::move(name_value)), message(std::move(message_value)), args(std::move(args_value)) {}
         Reject(const Reject& other)
             : name(other.name), message(other.message), args(other.args) {}
         ~Reject() {}
@@ -3315,10 +3407,75 @@ static void hidden_volumes_case(){
         {"removed_password_argument_syntax","use --password-cli to provide a password argument",{"--password=must-not-appear"}},
         {"removed_hidden_password_argument_syntax","use --hidden-password-cli to provide a password argument",{"--hidden-password=must-not-appear"}},
         {"hidden_missing_value","--hidden requires a ratio or 'fill'",{"--hidden"}},
+        {"hidden_empty_value","--hidden requires a ratio or 'fill'",{"--hidden="}},
         {"hidden_ratio_not_numeric","--hidden ratio must be between 0 and 64",{"--hidden=secret"}},
         {"fill_pages_missing_value","--fill-pages requires a positive page count",{"--ecc=fill","--fill-pages"}},
-        {"fill_pages_over_limit","--fill-pages must be between 1 and 1000000",{"--ecc=fill","--fill-pages=1000001"}}
+        {"fill_pages_over_limit","--fill-pages must be between 1 and 1000000",{"--ecc=fill","--fill-pages=1000001"}},
+        {"ecc_missing_value","--ecc requires a ratio or 'fill'",{"--ecc"}},
+        {"ecc_empty_value","--ecc requires a ratio or 'fill'",{"--ecc="}},
+        {"ecc_duplicate","--ecc may be specified only once",{"--ecc=0.5","--ecc=1"}},
+        {"overlay_fraction_missing_value","--overlay-fraction requires a fraction",{"--overlay-fraction"}},
+        {"overlay_fraction_duplicate","overlay fraction specified multiple times",{"--overlay-fraction=0.1","--overlay-fraction=0.2"}},
+        {"overlay_ignore_without_image","--overlay-ignore-colors requires an overlay image",{"--overlay-ignore-colors=White"}},
+        {"input_missing_value","--input requires a file path",{"--input"}},
+        {"input_empty_separate_value","--input requires a file path",{"--input",""}},
+        {"input_empty_attached_value","--input requires a file path",{"--input="}},
+        {"hidden_input_missing_value","--hidden-input requires a file or directory path",{"--hidden-input"}},
+        {"hidden_input_empty_value","invalid or too many --hidden-input paths",{"--hidden-input="}},
+        {"footer_missing_value","--footer requires a value",{"--footer"}},
+        {"footer_duplicate_separate","--footer specified multiple times",{"--footer","first","--footer","second"}},
+        {"footer_duplicate_attached","--footer specified multiple times",{"--footer=first","--footer=second"}},
+        {"footer_unsupported_character","footer contains an unsupported character",{"--footer=é"}},
+        {"footer_pages_missing_value","--footer-pages requires a page list",{"--footer-pages"}},
+        {"footer_pages_empty_value","--footer-pages must contain page numbers, ranges, middle, or last",{"--footer-pages="}},
+        {"footer_pages_without_footer","--footer-pages and --footer-over-barcode require --footer",{"--footer-pages=1"}},
+        {"footer_pages_duplicate","--footer-pages specified multiple times",{"--footer-pages=1","--footer-pages=last"}},
+        {"footer_pages_invalid_item","invalid --footer-pages item",{"--footer=MARK","--footer-pages=0"}},
+        {"footer_pages_trailing_separator","invalid --footer-pages item",{"--footer=MARK","--footer-pages=1,"}},
+        {"footer_over_barcode_duplicate","--footer-over-barcode specified multiple times",{"--footer=MARK","--footer-over-barcode","--footer-over-barcode"}},
+        {"font_size_missing_value","--font-size requires a positive integer value",{"--font-size"}},
+        {"font_size_empty_value","--font-size requires a positive integer value",{"--font-size="}},
+        {"font_size_out_of_range","--font-size must be between 1 and 2048",{"--font-size=2049"}},
+        {"random_data_invalid_length","--random-data requires exactly 56 hex characters",{"--random-data=abc"}},
+        {"random_data_invalid_hex","--random-data must be hexadecimal",{"--random-data=gggggggggggggggggggggggggggggggggggggggggggggggggggggggg"}},
+        {"password_duplicate_separate","password specified multiple times",{"--password","--password"}},
+        {"password_cli_missing_value","--password-cli requires a non-empty value",{"--password-cli"}},
+        {"password_cli_option_as_value","--password-cli requires a non-empty value",{"--password-cli","--prefix=x"}},
+        {"password_cli_empty_value","--password-cli requires a non-empty value",{"--password-cli="}},
+        {"password_cli_duplicate_attached","password specified multiple times",{"--password-cli=one","--password-cli=two"}},
+        {"password_cli_duplicate_separate","password specified multiple times",{"--password-cli","one","--password-cli","two"}},
+        {"hidden_password_duplicate","hidden password specified multiple times",{"--hidden-password","--hidden-password"}},
+        {"hidden_password_cli_missing_value","--hidden-password-cli requires a non-empty value",{"--hidden-password-cli"}},
+        {"hidden_password_cli_empty_value","--hidden-password-cli requires a non-empty value",{"--hidden-password-cli="}},
+        {"hidden_password_cli_duplicate","hidden password specified multiple times",{"--hidden-password-cli=one","--hidden-password-cli=two"}},
+        {"hidden_password_cli_duplicate_separate","hidden password specified multiple times",{"--hidden-password-cli","one","--hidden-password-cli","two"}},
+        {"password_prompt_with_value","password prompt options take no value",{"--password","unexpected"}},
+        {"hidden_password_prompt_with_value","password prompt options take no value",{"--hidden-password","unexpected"}},
+        {"random_data_missing_value","--random-data requires exactly 56 hex characters",{"--random-data"}},
+        {"random_data_duplicate_separate","--random-data requires exactly 56 hex characters",{"--random-data","ffeeddccbbaa99887766554433221100123456789abcdef012345678","--random-data","ffeeddccbbaa99887766554433221100123456789abcdef012345678"}},
+        {"invalid_encode_palette","--palette contains an unsupported color name or hex code",{"--palette=not-a-color"}}
     };
+    std::vector<std::string> too_many_input_args;
+    for (unsigned i=0u;i<512u;++i) too_many_input_args.push_back("--input=visible.bin");
+    rejects.emplace_back("too_many_input_paths","too many input paths specified",too_many_input_args);
+    fs::path missing_input_path=work/"missing_input.bin";
+    rejects.emplace_back("input_path_missing_from_disk","unable to stat "+missing_input_path.string(),
+                         std::vector<std::string>{"--input="+missing_input_path.string()});
+    fs::path input_fifo=work/"input_fifo";
+    require(::mkfifo(input_fifo.c_str(),0600)==0,id+": could not create FIFO input fixture");
+    rejects.emplace_back("unsupported_input_type","unsupported input type for "+input_fifo.string(),
+                         std::vector<std::string>{"--input="+input_fifo.string()});
+    fs::path missing_hidden_path=work/"missing_hidden_input.bin";
+    rejects.emplace_back("hidden_input_path_missing_from_disk","unable to stat hidden input "+missing_hidden_path.string(),
+                         std::vector<std::string>{"--hidden=0.5","--hidden-input="+missing_hidden_path.string(),
+                                                  "--hidden-password-cli="+hidden_password,
+                                                  "--password-cli="+visible_password});
+    fs::path hidden_fifo=work/"hidden_fifo";
+    require(::mkfifo(hidden_fifo.c_str(),0600)==0,id+": could not create hidden FIFO fixture");
+    rejects.emplace_back("unsupported_hidden_input_type","unsupported hidden input type for "+hidden_fifo.string(),
+                         std::vector<std::string>{"--hidden=0.5","--hidden-input="+hidden_fifo.string(),
+                                                  "--hidden-password-cli="+hidden_password,
+                                                  "--password-cli="+visible_password});
     for(const auto& reject:rejects){
         fs::path out=work/(std::string(reject.name)+"-rejected");fs::create_directories(out);
         std::vector<std::string> args={"encode","--input=visible.bin","--page-width=1000","--page-height=1000","--output-dir="+out.string(),std::string("--prefix=")+reject.name};
@@ -3333,6 +3490,227 @@ static void hidden_volumes_case(){
         }
         require(matching_files(out,"",".ppm").empty(),id+" rejected encode emitted page "+reject.name);
     }
+    fs::path hidden_directory_failure=source/"hidden_directory_failure";
+    fs::create_directories(hidden_directory_failure);write_file(hidden_directory_failure/"item.txt","hidden input");
+    auto command_encode_direct=[&](const std::vector<std::string>& options){
+        std::vector<char*> argv;argv.reserve(options.size());
+        for(const std::string& option:options)argv.push_back(const_cast<char*>(option.c_str()));
+        return command_encode(static_cast<int>(argv.size()),argv.data());
+    };
+    fs::path hidden_normalize_diagnostics=source/"hidden_normalize_failure.txt";
+    pid_t hidden_normalize_child=fork();
+    require(hidden_normalize_child>=0,id+": could not fork hidden path normalization case");
+    if(hidden_normalize_child==0){
+        int diagnostic_fd=open(hidden_normalize_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if(diagnostic_fd<0||dup2(diagnostic_fd,STDERR_FILENO)<0)_exit(2);
+        close(diagnostic_fd);
+        makocode_test_quiet_stderr=false;
+        makocode_test_normalize_path_calls=0u;makocode_test_normalize_path_fail_at=2u;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--hidden=0.5","--hidden-input="+secret.string(),
+            "--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,
+            "--random-data="+random_for("hidden_normalize_failure"),
+            "--page-width=1000","--page-height=1000"});
+        _exit(status==1&&makocode_test_normalize_path_calls==2u?0:1);
+    }
+    int hidden_normalize_wait_status=0;
+    pid_t hidden_normalize_wait_result=waitpid(hidden_normalize_child,
+        &hidden_normalize_wait_status,0);
+    std::string hidden_normalize_captured=read_file(hidden_normalize_diagnostics);
+    require(hidden_normalize_wait_result==hidden_normalize_child&&
+                WIFEXITED(hidden_normalize_wait_status)&&WEXITSTATUS(hidden_normalize_wait_status)==0&&
+                hidden_normalize_captured==
+                    "encode: failed to normalize hidden input path "+secret.string()+"\n",
+            id+": hidden input normalization failure was not propagated (child="+
+                std::to_string(hidden_normalize_wait_status)+", diagnostic="+
+                hidden_normalize_captured+")");
+    fs::path hidden_archive_add_diagnostics=source/"hidden_archive_add_failure.txt";
+    pid_t hidden_archive_add_child=fork();
+    require(hidden_archive_add_child>=0,id+": could not fork hidden archive-add failure case");
+    if(hidden_archive_add_child==0){
+        int diagnostic_fd=open(hidden_archive_add_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if(diagnostic_fd<0||dup2(diagnostic_fd,STDERR_FILENO)<0)_exit(2);
+        close(diagnostic_fd);
+        makocode_test_archive_add_file_calls=0u;makocode_test_archive_add_file_fail_at=2u;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--hidden=0.5","--hidden-input="+secret.string(),
+            "--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,
+            "--random-data="+random_for("hidden_archive_add_failure"),
+            "--page-width=1000","--page-height=1000"});
+        _exit(status==1&&makocode_test_archive_add_file_calls==2u?0:1);
+    }
+    int hidden_archive_add_wait_status=0;
+    require(waitpid(hidden_archive_add_child,&hidden_archive_add_wait_status,0)==hidden_archive_add_child&&
+                WIFEXITED(hidden_archive_add_wait_status)&&WEXITSTATUS(hidden_archive_add_wait_status)==0&&
+                read_file(hidden_archive_add_diagnostics).empty(),
+            id+": hidden archive file-add failure was not propagated at its caller");
+    fs::path hidden_archive_finalize_diagnostics=source/"hidden_archive_finalize_failure.txt";
+    pid_t hidden_archive_finalize_child=fork();
+    require(hidden_archive_finalize_child>=0,id+": could not fork hidden archive-finalize failure case");
+    if(hidden_archive_finalize_child==0){
+        int diagnostic_fd=open(hidden_archive_finalize_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if(diagnostic_fd<0||dup2(diagnostic_fd,STDERR_FILENO)<0)_exit(2);
+        close(diagnostic_fd);
+        makocode_test_quiet_stderr=false;
+        makocode_test_archive_finalize_calls=0u;makocode_test_archive_finalize_fail_at=2u;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--hidden=0.5","--hidden-input="+secret.string(),
+            "--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,
+            "--random-data="+random_for("hidden_archive_finalize_failure"),
+            "--page-width=1000","--page-height=1000"});
+        _exit(status==1&&makocode_test_archive_finalize_calls==2u?0:1);
+    }
+    int hidden_archive_finalize_wait_status=0;
+    require(waitpid(hidden_archive_finalize_child,&hidden_archive_finalize_wait_status,0)==hidden_archive_finalize_child&&
+                WIFEXITED(hidden_archive_finalize_wait_status)&&WEXITSTATUS(hidden_archive_finalize_wait_status)==0&&
+                read_file(hidden_archive_finalize_diagnostics)==
+                    "encode: failed to finalize hidden archive\n",
+            id+": hidden archive finalization failure was not propagated");
+    pid_t password_allocation_child=fork();
+    require(password_allocation_child>=0,id+": could not fork password allocation failure case");
+    if(password_allocation_child==0){
+        minify_allocation_count=0ul;minify_allocation_failure_size=0ul;
+        minify_allocation_failure_at=1ul;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--password-cli="+visible_password,"--random-data="+random_for("password_buffer_failure"),
+            "--page-width=1000","--page-height=1000"});
+        _exit(status==1&&minify_allocation_failure_size>0ul?0:1);
+    }
+    int password_allocation_wait_status=0;
+    require(waitpid(password_allocation_child,&password_allocation_wait_status,0)==password_allocation_child&&
+                WIFEXITED(password_allocation_wait_status)&&WEXITSTATUS(password_allocation_wait_status)==0,
+            id+": visible password allocation failure was not propagated");
+    pid_t hidden_password_allocation_child=fork();
+    require(hidden_password_allocation_child>=0,id+": could not fork hidden password allocation failure case");
+    if(hidden_password_allocation_child==0){
+        minify_allocation_count=0ul;minify_allocation_failure_size=0ul;
+        minify_allocation_failure_at=2ul;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--password-cli="+visible_password,"--hidden=0.5",
+            "--hidden-input="+secret.string(),"--hidden-password-cli="+hidden_password,
+            "--random-data="+random_for("hidden_password_buffer_failure"),
+            "--page-width=1000","--page-height=1000"});
+        _exit(status==1&&minify_allocation_failure_size>0ul?0:1);
+    }
+    int hidden_password_allocation_wait_status=0;
+    require(waitpid(hidden_password_allocation_child,&hidden_password_allocation_wait_status,0)==hidden_password_allocation_child&&
+                WIFEXITED(hidden_password_allocation_wait_status)&&
+                WEXITSTATUS(hidden_password_allocation_wait_status)==0,
+            id+": hidden password allocation failure was not propagated");
+    pid_t random_fill_failure_child=fork();
+    require(random_fill_failure_child>=0,id+": could not fork random filler failure case");
+    if(random_fill_failure_child==0){
+        makocode::makocode_test_fail_stealth_random=true;
+        int status=command_encode_direct({"--input="+visible.string(),"--page-width=1000",
+            "--page-height=1000","--ecc=fill","--fill-pages=2",
+            "--output-dir="+(source/"random_fill_failure_pages").string(),"--prefix=random_fill_failure"});
+        _exit(status==1&&!makocode::makocode_test_fail_stealth_random?0:1);
+    }
+    int random_fill_failure_wait_status=0;
+    require(waitpid(random_fill_failure_child,&random_fill_failure_wait_status,0)==random_fill_failure_child&&
+                WIFEXITED(random_fill_failure_wait_status)&&
+                WEXITSTATUS(random_fill_failure_wait_status)==0,
+            id+": random filler allocation failure was not propagated");
+    fs::path derive_diagnostics=source/"password_derivation_failure.txt";
+    int derive_saved_stderr=dup(STDERR_FILENO);
+    int derive_diagnostic_fd=open(derive_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(derive_saved_stderr>=0&&derive_diagnostic_fd>=0,
+            id+": could not capture password derivation diagnostics");
+    bool derive_was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(derive_diagnostic_fd,STDERR_FILENO)>=0,
+            id+": could not redirect password derivation diagnostics");
+    close(derive_diagnostic_fd);
+    minify_allocation_count=0ul;minify_allocation_failure_size=0ul;
+    minify_allocation_failure_at=3ul;
+    int derive_failure_status=command_encode_direct({"--input="+visible.string(),
+        "--password-cli="+visible_password,"--random-data="+random_for("password_derivation_failure"),
+        "--page-width=1000","--page-height=1000"});
+    unsigned long derive_failed_allocation_size=minify_allocation_failure_size;
+    minify_allocation_failure_at=0ul;
+    int derive_restore_status=dup2(derive_saved_stderr,STDERR_FILENO);
+    close(derive_saved_stderr);
+    makocode_test_quiet_stderr=derive_was_quiet;
+    require(derive_restore_status>=0&&derive_failure_status==1&&derive_failed_allocation_size>0ul&&
+                read_file(derive_diagnostics)==
+                    "encode: failed to derive password-keyed symbol placement\n",
+            id+": password derivation allocation failure was not propagated");
+    require(::setenv("MAKOCODE_TEST_FAIL_OPEN_DIRECTORY",hidden_directory_failure.c_str(),1)==0,
+            id+": could not enable hidden directory open failure injection");
+    fs::path directory_open_diagnostics=source/"directory_open_failure.txt";
+    pid_t directory_open_failure_child=fork();
+    require(directory_open_failure_child>=0,id+": could not fork hidden directory open failure case");
+    if(directory_open_failure_child==0){
+        int diagnostic_fd=open(directory_open_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if(diagnostic_fd<0||dup2(diagnostic_fd,STDERR_FILENO)<0)_exit(2);
+        close(diagnostic_fd);
+        makocode_test_quiet_stderr=false;
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--page-width=1000","--page-height=1000","--output-dir="+(source/"directory_failure_pages").string(),
+            "--prefix=directory_failure","--hidden=0.5","--hidden-input="+hidden_directory_failure.string(),
+            "--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,
+            "--random-data="+random_for("directory_open_failure")});
+        _exit(status==1?0:1);
+    }
+    ::unsetenv("MAKOCODE_TEST_FAIL_OPEN_DIRECTORY");
+    int directory_open_failure_wait_status=0;
+    require(waitpid(directory_open_failure_child,&directory_open_failure_wait_status,0)==directory_open_failure_child&&
+                WIFEXITED(directory_open_failure_wait_status)&&
+                WEXITSTATUS(directory_open_failure_wait_status)==0&&
+                read_file(directory_open_diagnostics)==
+                    "encode: failed to open directory "+hidden_directory_failure.string()+"\n",
+            id+": hidden directory open failure was not propagated");
+    require(::setenv("MAKOCODE_TEST_FAIL_OPEN_FILE",secret.c_str(),1)==0,
+            id+": could not enable hidden file read failure injection");
+    pid_t hidden_read_failure_child=fork();
+    require(hidden_read_failure_child>=0,id+": could not fork hidden file read failure case");
+    if(hidden_read_failure_child==0){
+        int status=command_encode_direct({"--input="+visible.string(),
+            "--page-width=1000","--page-height=1000","--output-dir="+(source/"hidden_read_failure_pages").string(),
+            "--prefix=hidden_read_failure","--hidden=0.5","--hidden-input="+secret.string(),
+            "--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,
+            "--random-data="+random_for("hidden_read_failure")});
+        _exit(status==1?0:1);
+    }
+    ::unsetenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
+    int hidden_read_failure_wait_status=0;
+    require(waitpid(hidden_read_failure_child,&hidden_read_failure_wait_status,0)==hidden_read_failure_child&&
+                WIFEXITED(hidden_read_failure_wait_status)&&
+                WEXITSTATUS(hidden_read_failure_wait_status)==0,
+            id+": hidden file read failure was not propagated");
+    fs::path timestamp_diagnostics=source/"timestamp_failure.txt";
+    int timestamp_saved_stderr=dup(STDERR_FILENO);
+    int timestamp_diagnostic_fd=open(timestamp_diagnostics.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(timestamp_saved_stderr>=0&&timestamp_diagnostic_fd>=0,
+            id+": could not capture timestamp failure diagnostics");
+    bool timestamp_was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(timestamp_diagnostic_fd,STDERR_FILENO)>=0,
+            id+": could not redirect timestamp failure diagnostics");
+    close(timestamp_diagnostic_fd);
+    require(::setenv("MAKOCODE_TEST_FAIL_UTC_TIMESTAMP","1",1)==0,
+            id+": could not enable timestamp failure injection");
+    int timestamp_failure_status=command_encode_direct({"--input="+visible.string(),
+        "--page-width=1000","--page-height=1000",
+        "--output-dir="+(source/"timestamp_failure_pages").string()});
+    ::unsetenv("MAKOCODE_TEST_FAIL_UTC_TIMESTAMP");
+    int timestamp_restore_status=dup2(timestamp_saved_stderr,STDERR_FILENO);
+    close(timestamp_saved_stderr);
+    makocode_test_quiet_stderr=timestamp_was_quiet;
+    require(timestamp_restore_status>=0&&timestamp_failure_status==1&&
+                read_file(timestamp_diagnostics)==
+                    "encode: failed to construct timestamped filename\n",
+            id+": failed timestamp construction was not reported before output");
+    fs::path hidden_fill_missing_dimensions_out=source/"hidden_fill_missing_dimensions";
+    auto hidden_fill_missing_dimensions=run_cli(source,{"encode","--input=visible.bin",
+        "--output-dir="+hidden_fill_missing_dimensions_out.string(),"--prefix=hidden_fill",
+        "--hidden=fill","--password-cli="+visible_password,
+        "--random-data="+random_for("hidden_fill_missing_dimensions")},
+        "hidden_fill_missing_dimensions");
+    expect_failure(hidden_fill_missing_dimensions,id+" hidden fill dimensions");
+    require(hidden_fill_missing_dimensions.err.find(
+                "encode: --hidden fill requires --page-width and --page-height")!=std::string::npos,
+            id+": hidden fill without dimensions changed its diagnostic");
     std::vector<std::string> missing_random={"encode","--input=visible.bin","--page-width=1000","--page-height=1000","--password-cli="+visible_password,"--output-dir="+(work/"missing_random").string()};
     auto missing=run_cli(source,missing_random,"missing_random");expect_failure(missing,id+" missing random data");
     require((missing.err+missing.out).find("--password requires --random-data")!=std::string::npos,id+": missing random error changed");
@@ -4399,6 +4777,8 @@ static void footer_features_case(){
     fs::path selected=work/"selected";auto selected_enc=encode(selected,"selected",{"--page-width=180","--page-height=180","--footer=MARK","--footer-pages=1,middle","--ecc=fill"});expect_success(selected_enc,id+" selected footer pages");auto selected_pages=ppm_paths(selected,"selected");require(selected_pages.size()>=3,id+": selected footer fixture too short");
     size_t middle=(selected_pages.size()+1)/2;for(size_t p=0;p<selected_pages.size();++p){PpmImage image=read_ppm(selected_pages[p]);size_t dark=0;for(unsigned y=image.height-8;y<image.height;++y)for(unsigned x=0;x<image.width;++x){size_t at=(static_cast<size_t>(y)*image.width+x)*3;dark+=static_cast<unsigned char>(image.pixels[at])<128&&static_cast<unsigned char>(image.pixels[at+1])<128&&static_cast<unsigned char>(image.pixels[at+2])<128;}
         bool expected=p==0||p==middle-1;require(expected?dark>0:dark==0,id+": footer page selection mismatch at "+std::to_string(p+1));}
+    fs::path range_dir=work/"range";auto range_enc=encode(range_dir,"range",{"--page-width=180","--page-height=180","--footer=MARK","--footer-pages","1-2","--ecc=fill"});expect_success(range_enc,id+" numeric footer range");auto range_pages=ppm_paths(range_dir,"range");require(range_pages.size()>=3,id+": numeric range fixture too short");for(size_t p=0;p<range_pages.size();++p){PpmImage image=read_ppm(range_pages[p]);size_t dark=0;for(unsigned y=image.height-8;y<image.height;++y)for(unsigned x=0;x<image.width;++x){size_t at=(static_cast<size_t>(y)*image.width+x)*3;dark+=static_cast<unsigned char>(image.pixels[at])<128&&static_cast<unsigned char>(image.pixels[at+1])<128&&static_cast<unsigned char>(image.pixels[at+2])<128;}require((p<2)?dark>0:dark==0,id+": numeric footer range selected the wrong pages");}
+    fs::path last_dir=work/"last";auto last_enc=encode(last_dir,"last",{"--page-width=180","--page-height=180","--footer=MARK","--footer-pages=last","--ecc=fill"});expect_success(last_enc,id+" last footer page");auto last_pages=ppm_paths(last_dir,"last");require(last_pages.size()>=3,id+": last-page fixture too short");for(size_t p=0;p<last_pages.size();++p){PpmImage image=read_ppm(last_pages[p]);size_t dark=0;for(unsigned y=image.height-8;y<image.height;++y)for(unsigned x=0;x<image.width;++x){size_t at=(static_cast<size_t>(y)*image.width+x)*3;dark+=static_cast<unsigned char>(image.pixels[at])<128&&static_cast<unsigned char>(image.pixels[at+1])<128&&static_cast<unsigned char>(image.pixels[at+2])<128;}require((p+1u==last_pages.size())?dark>0:dark==0,id+": last footer selector did not choose only the final page");}
     args={"decode","--decoded-stdout"};args.insert(args.end(),selected_pages.begin(),selected_pages.end());auto selected_dec=run_cli(work,args,"selected_decode");expect_success(selected_dec,id+" selected decode");check_decoded(selected_dec.out,std::vector<unsigned char>(payload_bytes.begin(),payload_bytes.end()),0,id+" selected footer");
     fs::path mask=work/"footer_mask.ppm";std::vector<char> pixels(180u*180u*3u,static_cast<char>(255));pixels[pixels.size()-3]=static_cast<char>(255);pixels[pixels.size()-2]=0;pixels[pixels.size()-1]=static_cast<char>(255);write_file(mask,"P6\n180 180\n255\n"+std::string(pixels.begin(),pixels.end()));
     fs::path overlay=work/"overlay";auto over_enc=encode(overlay,"overlay",{"--page-width=180","--page-height=180","--footer=MARK","--overlay-fraction=0.1","--overlay-ppm="+mask.string(),"--overlay-pages=all","--ecc=fill"});expect_success(over_enc,id+" overlay footer");auto overlay_pages=ppm_paths(overlay,"overlay");require(!overlay_pages.empty(),id+": footer overlay emitted no page");PpmImage over=read_ppm(overlay_pages.front());size_t last=over.pixels.size()-3;require(static_cast<unsigned char>(over.pixels[last])==255&&static_cast<unsigned char>(over.pixels[last+1])==255&&static_cast<unsigned char>(over.pixels[last+2])==255,id+": overlay modified footer region");
@@ -4645,6 +5025,34 @@ static void overlay_output_write_failure_case(){
     require(load_overlay_page(pages.front().c_str(),base),id+": could not load base page metadata");
     require(base.color_mode==1u&&!base.use_custom_palette,
             id+": built-in grayscale palette was misclassified as custom");
+    makocode::ByteBuffer direct_base_mask;
+    require(build_overlay_mask(base,direct_base_mask,true),
+            id+": could not build the direct overlay base mask");
+    const MetadataTile::Values& direct_tile=base.metadata.encoded_tile;
+    makocode::PaletteSymbolProfile direct_profile;
+    require(makocode::palette_symbol_profile(direct_tile.palette_count,direct_profile),
+            id+": direct overlay profile is invalid");
+    OverlaySelector missing_mask_selector;
+    missing_mask_selector.overlay_erasure_budget=direct_tile.overlay_erasure_budget;
+    missing_mask_selector.block_total=(u16)direct_profile.block_length;
+    missing_mask_selector.block_count=direct_tile.ecc_block_count;
+    makocode::ByteBuffer missing_base_mask;
+    missing_base_mask.size=direct_base_mask.size;
+    OverlayPage missing_mask_base;
+    require(load_overlay_page(pages.front().c_str(),missing_mask_base),
+            id+": could not reload the direct overlay base page");
+    require(!apply_overlay_pixels_with_selector(overlay,missing_base_mask,nullptr,
+                missing_mask_base,missing_mask_selector,true,true),
+            id+": overlay application accepted a null base mask");
+    OverlaySelector zero_budget_apply_selector;
+    zero_budget_apply_selector.block_total=(u16)direct_profile.block_length;
+    zero_budget_apply_selector.block_count=direct_tile.ecc_block_count;
+    OverlayPage zero_budget_base;
+    require(load_overlay_page(pages.front().c_str(),zero_budget_base),
+            id+": could not reload the zero-budget base page");
+    require(!apply_overlay_pixels_with_selector(overlay,direct_base_mask,nullptr,
+                zero_budget_base,zero_budget_apply_selector,true,true),
+            id+": overlay application accepted a zero selector budget");
     fs::path footer_pages_dir=work/"footer_pages";
     fs::create_directories(footer_pages_dir);
     auto footer_encoded=run_cli(work,{"encode","--input=payload.bin","--ecc=0.5",
@@ -13863,6 +14271,36 @@ static std::vector<TestCase> build_cases() {
                 "0203: stdin read succeeded with an invalid descriptor");
         require(!contents.data && contents.size == 0u,
                 "0203: stdin buffer was not released after read failure");
+        fs::path diagnostics = make_work_dir("0203_encode_stdin_read_failure") / "diagnostics.txt";
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0203: could not capture encode stdin read diagnostics");
+        require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0203: could not redirect encode stdin read diagnostics");
+        ::close(diagnostic_fd);
+        int encode_saved_stdin = ::dup(STDIN_FILENO);
+        require(encode_saved_stdin >= 0,
+                "0203: could not save stdin for encode caller failure");
+        if (::close(STDIN_FILENO) != 0) {
+            ::dup2(saved_stderr, STDERR_FILENO);
+            ::close(saved_stderr);
+            ::close(encode_saved_stdin);
+            throw Failure("0203: could not close stdin for encode caller failure");
+        }
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int encode_status = command_encode(0, nullptr);
+        makocode_test_quiet_stderr = was_quiet;
+        int stdin_restore_result = ::dup2(encode_saved_stdin, STDIN_FILENO);
+        ::close(encode_saved_stdin);
+        int stderr_restore_result = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stderr);
+        require(stdin_restore_result >= 0 && stderr_restore_result >= 0,
+                "0203: could not restore descriptors after encode stdin failure");
+        require(encode_status == 1 &&
+                    read_file(diagnostics) == "encode: failed to read stdin\n",
+                "0203: encoder did not report stdin read failure at its caller");
     }});
     cases.push_back({"0204_read_entire_stdin_allocation_failure","Stdin read reports allocation failure and releases its buffer",[](const fs::path&){
         minify_allocation_count = 0ul;
@@ -13878,6 +14316,46 @@ static std::vector<TestCase> build_cases() {
                 "0204: stdin read succeeded after buffer allocation failed");
         require(!contents.data && contents.size == 0u,
                 "0204: stdin buffer was not released after allocation failure");
+        fs::path work = make_work_dir("0204_encode_stdin_buffer_failure");
+        fs::path source = work / "stdin.bin";
+        fs::path diagnostics = work / "diagnostics.txt";
+        write_file(source, std::string(5000u, 'b'));
+        int input = ::open(source.c_str(), O_RDONLY);
+        int saved_stdin = ::dup(STDIN_FILENO);
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(input >= 0 && saved_stdin >= 0 && saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0204: could not prepare encode stdin failure descriptors");
+        require(::dup2(input, STDIN_FILENO) >= 0 &&
+                    ::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0204: could not redirect encode stdin failure descriptors");
+        ::close(input);
+        ::close(diagnostic_fd);
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 11ul;
+        char width_arg[] = "--page-width=1000";
+        char height_arg[] = "--page-height=1000";
+        char output_arg[] = "--output-dir=stdin_buffer_failure_pages";
+        char prefix_arg[] = "--prefix=stdin_buffer_failure";
+        char* encode_argv[] = {width_arg, height_arg, output_arg, prefix_arg};
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int encode_status = command_encode(4, encode_argv);
+        makocode_test_quiet_stderr = was_quiet;
+        unsigned long failed_encode_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        int stdin_restore_result = ::dup2(saved_stdin, STDIN_FILENO);
+        int stderr_restore_result = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stdin);
+        ::close(saved_stderr);
+        require(stdin_restore_result >= 0 && stderr_restore_result >= 0,
+                "0204: could not restore descriptors after encode buffering failure");
+        require(encode_status == 1 && failed_encode_allocation_size > 0ul &&
+                    read_file(diagnostics) == "encode: failed to buffer stdin payload\n",
+                "0204: encoder did not propagate stdin payload buffering failure (status=" +
+                    std::to_string(encode_status) + ", allocation=" +
+                    std::to_string(failed_encode_allocation_size) + ")");
     }});
     cases.push_back({"0205_read_entire_stdin_size_overflow","Stdin read rejects growth beyond its size limit",[](const fs::path&){
         const std::string id = "0205_read_entire_stdin_size_overflow";
@@ -17082,6 +17560,70 @@ static std::vector<TestCase> build_cases() {
                          require(ppm_paths(output, "reject").empty(),
                                  id + ": output pages were created after fitting rejection");
                      }});
+    cases.push_back({"0570_encode_boundary_failure_paths",
+                     "Encoding stops when ECC selection or page capacity cannot be established",
+                     [](const fs::path&) {
+                         const std::string id = "0570_encode_boundary_failure_paths";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         write_file(payload, "sizing boundary fixture");
+                         auto run_direct = [&](const std::vector<std::string>& options,
+                                               const fs::path& diagnostics) {
+                             int saved_stderr = ::dup(STDERR_FILENO);
+                             int diagnostic_fd = ::open(diagnostics.c_str(),
+                                 O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not capture encoder diagnostics");
+                             require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect encoder diagnostics");
+                             ::close(diagnostic_fd);
+                             std::vector<char*> argv;
+                             argv.reserve(options.size());
+                             for (const std::string& option : options) {
+                                 argv.push_back(const_cast<char*>(option.c_str()));
+                             }
+                             bool was_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             int status = command_encode((int)argv.size(), argv.data());
+                             makocode_test_quiet_stderr = was_quiet;
+                             int restore_status = ::dup2(saved_stderr, STDERR_FILENO);
+                             ::close(saved_stderr);
+                             require(restore_status >= 0,
+                                     id + ": could not restore encoder diagnostics");
+                             return std::make_pair(status, read_file(diagnostics));
+                         };
+
+                         makocode_test_force_ecc_minimum_unavailable = true;
+                         std::pair<int, std::string> minimum = run_direct(
+                             {"--input=" + payload.string(), "--page-width=1000",
+                              "--page-height=1000"}, work / "minimum.stderr");
+                         makocode_test_force_ecc_minimum_unavailable = false;
+                         require(minimum.first == 1 && minimum.second ==
+                                     "encode: unable to determine the minimum ECC for this payload and page layout\n",
+                                 id + ": unavailable automatic ECC minimum was not reported");
+
+                         makocode_test_force_ecc_fill_unavailable = true;
+                         std::pair<int, std::string> fill = run_direct(
+                             {"--input=" + payload.string(), "--page-width=1000",
+                              "--page-height=1000", "--ecc=fill"},
+                             work / "fill.stderr");
+                         makocode_test_force_ecc_fill_unavailable = false;
+                         require(fill.first == 1 && fill.second ==
+                                     "encode: failed to derive ECC fill candidate\n",
+                                 id + ": unavailable ECC fill candidate was not reported");
+
+                         makocode_test_encode_fill_size_limit = 1u;
+                         std::pair<int, std::string> size_limit = run_direct(
+                             {"--input=" + payload.string(), "--page-width=1000",
+                              "--page-height=1000", "--ecc=fill", "--fill-pages=2",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                              "--output-dir=" + (work / "fill_pages").string(),
+                              "--prefix=fill"}, work / "size_limit.stderr");
+                         makocode_test_encode_fill_size_limit = UINT64_MAX;
+                         require(size_limit.first == 1 && size_limit.second ==
+                                     "encode: --fill-pages size is too large\n",
+                                 id + ": unrepresentable fill-page size was not rejected");
+                     }});
     return cases;
 }
 
@@ -17332,6 +17874,8 @@ int main(int argc, char** argv) {
                        test.id == "0422_border_dirt_handles_temporary_allocation_failures" ||
                        test.id == "0450_lzma_decoder_marks_dictionary_size_at_output_boundary" ||
                        test.id == "0300_decode_page_dimension_overrides" ||
+                       test.id == "0110_hidden_volumes_e2e" ||
+                       test.id == "0570_encode_boundary_failure_paths" ||
                        test.id == "0319_uniform_region_excludes_metadata_header" ||
                        test.id == "0114_decode_blob_erasures" ||
                        test.id == "0129_palette_symbol_codec" ||

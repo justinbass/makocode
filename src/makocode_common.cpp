@@ -7760,6 +7760,13 @@ bool palette_symbol_decode_stream(const PaletteSymbolProfile& profile,
 
 bool stealth_fill_random(ByteBuffer& output, usize size) {
     output.release();
+#ifdef MAKOCODE_TEST_BUILD
+    extern bool makocode_test_fail_stealth_random;
+    if (makocode_test_fail_stealth_random) {
+        makocode_test_fail_stealth_random = false;
+        return false;
+    }
+#endif
     if (!output.ensure(size)) return false;
     if (!makocode_platform_secure_random(output.data, size)) {
         output.release();
@@ -23905,6 +23912,16 @@ bool archive_add_file(ArchiveBuildContext& ctx,
                              const char* rel_path,
                              const u8* data,
                              usize length) {
+#ifdef MAKOCODE_TEST_BUILD
+    extern unsigned int makocode_test_archive_add_file_calls;
+    extern unsigned int makocode_test_archive_add_file_fail_at;
+    if (makocode_test_archive_add_file_fail_at) {
+        ++makocode_test_archive_add_file_calls;
+        if (makocode_test_archive_add_file_calls == makocode_test_archive_add_file_fail_at) {
+            return false;
+        }
+    }
+#endif
     usize path_len = ascii_length(rel_path);
     bool duplicate = false;
     if (!archive_register_path(ctx, rel_path, path_len, &duplicate)) {
@@ -23923,6 +23940,16 @@ bool archive_add_file(ArchiveBuildContext& ctx,
 }
 
 bool archive_finalize(ArchiveBuildContext& ctx) {
+#ifdef MAKOCODE_TEST_BUILD
+    extern unsigned int makocode_test_archive_finalize_calls;
+    extern unsigned int makocode_test_archive_finalize_fail_at;
+    if (makocode_test_archive_finalize_fail_at) {
+        ++makocode_test_archive_finalize_calls;
+        if (makocode_test_archive_finalize_calls == makocode_test_archive_finalize_fail_at) {
+            return false;
+        }
+    }
+#endif
     if (ctx.entry_count == 0u && !ctx.raw_stream) return false;
     makocode::BitWriter archive;
     if (!MetadataTile::write_compact_u64(archive, ctx.entry_count)) return false;
@@ -23959,6 +23986,17 @@ static const char* find_last_path_component(const char* path) {
 
 bool normalize_store_path(const char* source,
                                  makocode::ByteBuffer& output) {
+#ifdef MAKOCODE_TEST_BUILD
+    extern unsigned int makocode_test_normalize_path_calls;
+    extern unsigned int makocode_test_normalize_path_fail_at;
+    if (makocode_test_normalize_path_fail_at) {
+        ++makocode_test_normalize_path_calls;
+        if (makocode_test_normalize_path_calls == makocode_test_normalize_path_fail_at) {
+            output.release();
+            return false;
+        }
+    }
+#endif
     output.release();
     usize length = ascii_length(source);
     makocode::ByteBuffer scratch;

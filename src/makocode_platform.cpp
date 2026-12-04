@@ -240,6 +240,9 @@ extern "C" int makocode_platform_snprintf(char* buffer,
 }
 
 extern "C" bool makocode_platform_utc_timestamp(char* buffer, size_t capacity) {
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_FAIL_UTC_TIMESTAMP")) return false;
+#endif
     if (!buffer || !capacity) return false;
     time_t now = ::time(0);
     struct tm utc;
