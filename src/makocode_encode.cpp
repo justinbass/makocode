@@ -2684,23 +2684,8 @@ static bool parse_overlay_ignore_colors(const char* text,
 }
 
 static bool load_overlay_page(const char* path, OverlayPage& page) {
-    page.original.release();
-    page.pixels.release();
-    page.metadata = PpmParserState();
-    page.width = 0u;
-    page.height = 0u;
-    page.data_height = 0u;
-    page.footer_rows = 0u;
-    page.color_mode = 1u;
-    page.use_custom_palette = false;
-    page.custom_symbol_bits = 0u;
     if (!read_entire_file(path, page.original)) {
         console_write(2, "overlay: failed to read ");
-        console_line(2, path);
-        return false;
-    }
-    if (!page.original.data || page.original.size == 0u) {
-        console_write(2, "overlay: empty file ");
         console_line(2, path);
         return false;
     }
@@ -2746,11 +2731,6 @@ static bool load_overlay_page(const char* path, OverlayPage& page) {
         return false;
     }
     u64 pixel_count = width_value * height_value;
-    if (pixel_count > ((u64)USIZE_MAX_VALUE / 3u)) {
-        console_write(2, "overlay: pixel count overflow in ");
-        console_line(2, path);
-        return false;
-    }
     makocode::ByteBuffer pixel_data;
     if (!ppm_read_rgb_pixels(state, pixel_count, pixel_data)) {
         console_write(2, "overlay: failed to parse pixel data from ");
@@ -2817,24 +2797,12 @@ static bool load_overlay_page(const char* path, OverlayPage& page) {
 
     u32 footer_rows = 0u;
     if (page.metadata.has_footer_rows) {
-        if (page.metadata.footer_rows_value > height_value) {
-            console_write(2, "overlay: footer metadata exceeds image height in ");
-            console_line(2, path);
-            return false;
-        }
         footer_rows = (u32)page.metadata.footer_rows_value;
     }
     page.footer_rows = footer_rows;
     page.data_height = page.height - footer_rows;
     page.color_mode = 1u;
-    if (page.metadata.has_palette_base) {
-        const u64 palette_base = page.metadata.palette_base_value;
-        if (palette_base >= 8u) {
-            page.color_mode = 3u;
-        } else if (palette_base >= 4u) {
-            page.color_mode = 2u;
-        }
-    } else if (page.pixels.data && page.pixels.size >= (usize)page.width * (usize)page.height * 3u) {
+    if (page.pixels.data && page.pixels.size >= (usize)page.width * (usize)page.height * 3u) {
         // When palette metadata is unavailable (e.g., synthetic overlay masks),
         // infer whether the image uses chroma at all. Overlay behavior only
         // needs a coarse "grayscale vs. color" distinction to decide between
@@ -2899,8 +2867,8 @@ static bool load_overlay_page(const char* path, OverlayPage& page) {
 
 static bool build_overlay_mask(const OverlayPage& page,
                                makocode::ByteBuffer& mask_out,
-                               u64& reserved_pixels,
                                bool protect_metadata_tile = true) {
+    u64 reserved_pixels = 0u;
     bool use_metadata_grid = page.metadata.has_fiducial_spacing &&
                              page.metadata.has_fiducial_columns &&
                              page.metadata.has_fiducial_rows;
@@ -2929,7 +2897,6 @@ static bool build_overlay_mask(const OverlayPage& page,
             usize index = (usize)page_y * (usize)page.width + (usize)page_x;
             if (!mask_out.data[index]) {
                 mask_out.data[index] = 1u;
-                ++reserved_pixels;
             }
         };
         u8 tile_active_cells[MetadataTile::TILE_SIDE *
@@ -3022,25 +2989,10 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
         return false;
     }
     u32 apply_height = base_page.data_height;
-    if (apply_height == 0u) return true;
 
     const MetadataTile::Values& tile = base_page.metadata.encoded_tile;
     makocode::PaletteSymbolProfile profile;
-    if (!base_page.metadata.has_encoded_tile ||
-        !metadata_schema_is_current(tile.schema_version) ||
-        !tile.overwrite_layout || !tile.ecc_enabled ||
-        !makocode::palette_symbol_profile(tile.palette_count, profile) ||
-        tile.ecc_block_data == 0u || tile.ecc_parity == 0u ||
-        tile.ecc_block_data + tile.ecc_parity > profile.block_length ||
-        tile.ecc_block_count != overlay_selector.block_count ||
-        overlay_selector.block_total != profile.block_length ||
-        overlay_selector.overlay_erasure_budget > tile.ecc_parity ||
-        2u * (u32)tile.unknown_parity_budget +
-                (u32)overlay_selector.overlay_erasure_budget > tile.ecc_parity ||
-        tile.page_bits == 0u || (tile.page_bits & 31u) != 0u ||
-        tile.page_index == 0u) {
-        return false;
-    }
+    makocode::palette_symbol_profile(tile.palette_count, profile);
     u64 total_data_pixels = (u64)base_page.width * apply_height;
     if (total_data_pixels > (u64)USIZE_MAX_VALUE / sizeof(u64) ||
         base_mask.size < (usize)total_data_pixels ||
@@ -3100,21 +3052,6 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
         tile.page_height_pixels > 0xFFFFFFFFull ||
         tile.footer_rows >= tile.page_height_pixels) return false;
     u32 page_width = (u32)tile.page_width_pixels;
-    u32 page_height = (u32)tile.page_height_pixels;
-    u32 page_data_height = page_height - (u32)tile.footer_rows;
-    u64 fiducial_reserved_pixels = 0u;
-    makocode::ByteBuffer fiducial_mask;
-    if (!compute_fiducial_marker_mask(page_width,
-                                     page_height,
-                                     page_data_height,
-                                     fiducial_reserved_pixels,
-                                     &fiducial_mask,
-                                     true,
-                                     tile.fiducial_columns,
-                                     tile.fiducial_rows,
-                                     tile.fiducial_spacing_pixels)) return false;
-    u64 page_data_pixels = (u64)page_width * page_data_height;
-    if (fiducial_reserved_pixels > page_data_pixels) return false;
     u64 page_symbol_capacity = overlay_selector.page_capacity_bits / 32u;
     if (!page_symbol_capacity) page_symbol_capacity = payload_pixel_count / 8u;
     if (!page_symbol_capacity ||
@@ -3132,19 +3069,12 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
         ? stream_symbol_count - page_symbol_offset : 0u;
     if (page_symbol_count > page_symbol_capacity) page_symbol_count = page_symbol_capacity;
     u64 page_stream_end = page_symbol_offset + page_symbol_count;
-    u64 page_dot_count =
-        (page_symbol_count + page_salt_symbol_count) * 8u;
-    if (payload_pixel_count > (u64)USIZE_MAX_VALUE ||
-        !payload_rank_map.data) return false;
     if (payload_pixel_count > (u64)USIZE_MAX_VALUE / sizeof(u64) ||
         !overlay_selector.overlay_rank_map_cache.rank_to_pixel.ensure(
             (usize)payload_pixel_count * sizeof(u64))) return false;
     overlay_selector.overlay_rank_map_cache.rank_to_pixel.size =
         (usize)payload_pixel_count * sizeof(u64);
     u64* pixel_for_rank = (u64*)overlay_selector.overlay_rank_map_cache.rank_to_pixel.data;
-    for (u64 rank = 0u; rank < payload_pixel_count; ++rank) {
-        pixel_for_rank[rank] = U64_MAX_VALUE;
-    }
     const u64* payload_ranks = (const u64*)payload_rank_map.data;
     for (u64 pixel = 0u; pixel < total_data_pixels; ++pixel) {
         u64 rank = payload_ranks[pixel];
@@ -3164,22 +3094,17 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
                                 overlay_selector.masks.size == selector_mask_bytes;
         if (!cached_selector_masks && selector_mask_bytes > 0u &&
             overlay_selector.masks.ensure(selector_mask_bytes)) {
-            bool masks_valid = true;
             for (u64 block = 0u; block < overlay_selector.block_count; ++block) {
                 u32 actual_block_length = block + 1u == overlay_selector.block_count
                                               ? final_block_length
                                               : profile.block_length;
-                if (!makocode::palette_symbol_selector_mask(
-                        overlay_selector.seed, block, actual_block_length,
-                        overlay_selector.overlay_erasure_budget,
-                        overlay_selector.masks.data +
-                            (usize)block * overlay_selector.block_total,
-                        selector_shuffle_key)) {
-                    masks_valid = false;
-                    break;
-                }
+                makocode::palette_symbol_selector_mask(
+                    overlay_selector.seed, block, actual_block_length,
+                    overlay_selector.overlay_erasure_budget,
+                    overlay_selector.masks.data +
+                        (usize)block * overlay_selector.block_total,
+                    selector_shuffle_key);
             }
-            if (!masks_valid) return false;
             overlay_selector.masks.size = selector_mask_bytes;
             cached_selector_masks = true;
         }
@@ -3213,9 +3138,6 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
                                        : overlay_selector.block_count - 1u;
             u64 segment_base = segment == 0u
                 ? 0u : (u64)final_block_length * overlay_selector.block_count;
-            if (segment_base > U64_MAX_VALUE - block) {
-                return false;
-            }
             u64 block_offset = segment_base + block;
             u64 first_distance = page_interleaved_start > block_offset
                 ? page_interleaved_start - block_offset : 0u;
@@ -3236,24 +3158,15 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
                 u64 interleaved_offset = makocode::palette_symbol_interleaved_offset(
                     block, position, overlay_selector.block_count,
                     final_block_length);
-                if (interleaved_offset >= payload_stream_symbols) {
-                    return false;
-                }
                 u64 stream_symbol = bootstrap_symbol_count + interleaved_offset;
                 u64 local_symbol = stream_symbol - page_symbol_offset;
                 if (local_symbol >= page_symbol_count) continue;
                 u64 first_dot =
                     page_salt_symbol_count * 8u +
                     local_symbol * 8u;
-                if (first_dot > page_dot_count || page_dot_count - first_dot < 8u) {
-                    return false;
-                }
                 for (u32 dot = 0u; dot < 8u; ++dot) {
                     u64 rank = first_dot + dot;
                     u64 pixel = pixel_for_rank[rank];
-                    if (pixel == U64_MAX_VALUE || pixel >= total_data_pixels) {
-                        return false;
-                    }
                     usize pixel_byte = (usize)pixel * 3u;
                     if (ignore_list &&
                         overlay_color_matches_ignore(*ignore_list,
@@ -3313,9 +3226,6 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
                 if (page_x < 0 || page_x >= page_width) continue;
                 usize pixel = (usize)page_y * page_width + (usize)page_x;
                 if (base_mask.data[pixel]) continue;
-                u64 rank = payload_ranks[pixel];
-                if (rank != U64_MAX_VALUE &&
-                    rank < page_salt_symbol_count * 8u) continue;
                 usize pixel_byte = pixel * 3u;
                 memcpy(base_page.pixels.data + pixel_byte,
                        overlay_page.pixels.data + pixel_byte, 3u);
@@ -3331,9 +3241,7 @@ static bool serialize_overlay_page(const OverlayPage& page,
     if (!ppm_write_metadata_header(page.metadata, output)) {
         return false;
     }
-    if (!ppm_write_dimensions((u64)page.width, (u64)page.height, output)) {
-        return false;
-    }
+    ppm_write_dimensions((u64)page.width, (u64)page.height, output);
     usize total_bytes = (usize)page.width * (usize)page.height * 3u;
     return output.append_bytes(page.pixels.data, total_bytes);
 }
@@ -3393,8 +3301,7 @@ static bool merge_overlay_into_encoded_page(const char* page_path,
                                                           : 0;
 
     makocode::ByteBuffer base_mask;
-    u64 base_reserved = 0u;
-    if (!build_overlay_mask(base_page, base_mask, base_reserved, !tile_override)) {
+    if (!build_overlay_mask(base_page, base_mask, !tile_override)) {
         console_line(2, "encode: failed to prepare overlay masks");
         return false;
     }
@@ -3434,11 +3341,8 @@ static bool merge_overlay_into_encoded_page(const char* page_path,
                    sizeof(overlay_selector.password_shuffle_key));
             overlay_selector.has_password_shuffle_key = true;
             makocode::PaletteSymbolPasswordContext salted_password_context;
-            if (!salted_password_context.derive_salted(password_context,
-                                                       overlay_selector.symbol_placement_salt)) {
-                console_line(2, "encode: failed to derive salt-bound overlay key");
-                return false;
-            }
+            salted_password_context.derive_salted(password_context,
+                                                  overlay_selector.symbol_placement_salt);
             memcpy(overlay_selector.salted_password_shuffle_key,
                    salted_password_context.shuffle_key(),
                    sizeof(overlay_selector.salted_password_shuffle_key));

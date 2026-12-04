@@ -4453,6 +4453,587 @@ static void palette_base5_capacity_case(){
     require(black_outside>2500,id+": expected base-5 black symbols outside metadata tile");std::vector<fs::path> reports;for(const auto& entry:fs::directory_iterator(metadata))if(entry.is_regular_file()&&entry.path().extension()==".txt")reports.push_back(entry.path());require(reports.size()==1,id+": decoded metadata report count changed");std::istringstream lines(read_file(reports[0]));std::string line;u64 page_bits=0;unsigned matches=0;while(std::getline(lines,line))if(line.rfind("metadata page_bits ",0)==0){page_bits=std::strtoull(line.c_str()+19,nullptr,10);++matches;}require(matches==1&&page_bits>0&&tile.ecc_original_bytes*8ull>2ull*image.width*image.height,id+": base-5 payload did not exceed two source bits per pixel");
 }
 
+static void overlay_output_write_failure_case(){
+    const std::string id="0508_overlay_page_write_failure";
+    fs::path work=make_work_dir(id),payload=work/"payload.bin",mask=work/"overlay.ppm";
+    fs::path pages_dir=work/"pages";
+    fs::create_directories(pages_dir);
+    generate_bytes(work,payload,16u,case_seed("payload/"+id),"payload");
+    auto mask_result=run_transform(work,{"overlay-mask","--output",mask.string(),
+        "--circle-color","0 0 0","--background-color","255 255 255",
+        "--width","180","--height","180"},"mask");
+    expect_success(mask_result,id+" overlay mask");
+    fs::path white_mask=work/"white_overlay.ppm";
+    auto white_mask_result=run_transform(work,{"overlay-mask","--output",white_mask.string(),
+        "--circle-color","255 255 255","--background-color","255 255 255",
+        "--width","180","--height","180"},"white_mask");
+    expect_success(white_mask_result,id+" white overlay mask");
+    fs::path cyan_mask=work/"cyan_overlay.ppm";
+    auto cyan_mask_result=run_transform(work,{"overlay-mask","--output",cyan_mask.string(),
+        "--circle-color","0 255 255","--background-color","255 255 255",
+        "--width","180","--height","180"},"cyan_mask");
+    expect_success(cyan_mask_result,id+" cyan overlay mask");
+    OverlayPage inferred_color_mask;
+    require(load_overlay_page(cyan_mask.c_str(),inferred_color_mask)&&
+                inferred_color_mask.color_mode==2u,
+            id+": color overlay PPM did not infer chroma mode");
+    fs::path nonsquare_page_path=work/"nonsquare.ppm";
+    write_file(nonsquare_page_path,"P6\n3 2\n255\n"+std::string(18u,'\x7f'));
+    OverlayPage nonsquare_page;
+    require(load_overlay_page(nonsquare_page_path.c_str(),nonsquare_page)&&
+                nonsquare_page.width==3u&&nonsquare_page.height==2u&&
+                nonsquare_page.data_height==2u,
+            id+": non-square PPM dimensions or data height were not retained");
+    fs::path truncated_page_path=work/"truncated.ppm";
+    write_file(truncated_page_path,"P6\n1 1\n255\n\x7f\x7f");
+    OverlayPage truncated_page;
+    require(!load_overlay_page(truncated_page_path.c_str(),truncated_page),
+            id+": truncated P6 raster was accepted");
+    fs::path invalid_max_page_path=work/"invalid_max.ppm";
+    write_file(invalid_max_page_path,"P6\n1 1\n254\n\x7f\x7f\x7f");
+    OverlayPage invalid_max_page;
+    require(!load_overlay_page(invalid_max_page_path.c_str(),invalid_max_page),
+            id+": P6 max value other than 255 was accepted");
+    fs::path invalid_separator_page_path=work/"invalid_separator.ppm";
+    write_file(invalid_separator_page_path,"P6\n1 1\n255x\x7f\x7f\x7f");
+    OverlayPage invalid_separator_page;
+    require(!load_overlay_page(invalid_separator_page_path.c_str(),invalid_separator_page),
+            id+": malformed P6 binary separator was accepted");
+    fs::path zero_height_page_path=work/"zero_height.ppm";
+    write_file(zero_height_page_path,"P6\n1 0\n255\n");
+    OverlayPage zero_height_page;
+    fs::path zero_width_page_path=work/"zero_width.ppm";
+    write_file(zero_width_page_path,"P6\n0 1\n255\n");
+    OverlayPage zero_width_page;
+    fs::path oversized_width_page_path=work/"oversized_width.ppm";
+    write_file(oversized_width_page_path,"P6\n4294967296 1\n255\n");
+    OverlayPage oversized_width_page;
+    require(!load_overlay_page(oversized_width_page_path.c_str(),oversized_width_page),
+            id+": P6 width beyond u32 was accepted");
+    fs::path non_p6_page_path=work/"non_p6.ppm";
+    write_file(non_p6_page_path,"P3\n1 1\n255\n0 0 0\n");
+    OverlayPage non_p6_page;
+    auto encoded=run_cli(work,{"encode","--input=payload.bin","--ecc=0.5",
+        "--palette=Black White",
+        "--overlay-fraction=0.1","--overlay-ppm="+mask.string(),"--overlay-pages=all",
+        "--page-width=180","--page-height=180","--output-dir="+pages_dir.string(),
+        "--prefix=page"},"encode",payload);
+    expect_success(encoded,id+" encode");
+    std::vector<std::string> pages=ppm_paths(pages_dir,"page");
+    require(pages.size()==1u,id+": expected one encoded page");
+    OverlayPage overlay;
+    require(load_overlay_page(mask.c_str(),overlay),id+": could not load overlay mask");
+    require(chmod(pages.front().c_str(),0444)==0,id+": could not make encoded page read-only");
+    OverlaySelector selector;
+    bool merged=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,
+        nullptr,0u,nullptr,0u,selector,nullptr,nullptr,true);
+    int restore_status=chmod(pages.front().c_str(),0600);
+    require(restore_status==0,id+": could not restore encoded page permissions");
+    require(!merged,id+": overlay merge accepted a page write failure");
+    const char invalid_ignore_colors[]="not-a-color";
+    OverlaySelector invalid_ignore_selector;
+    bool invalid_ignore_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,
+        invalid_ignore_colors,sizeof(invalid_ignore_colors)-1u,nullptr,0u,
+        invalid_ignore_selector,nullptr,nullptr,true);
+    require(!invalid_ignore_result,id+": overlay merge accepted an invalid ignore-color list");
+
+    fs::path diagnostics_path=work/"merge_diagnostics.txt";
+    int saved_stderr=dup(STDERR_FILENO);
+    int diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture mask diagnostics");
+    bool was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect mask diagnostics");
+    bool non_p6_result=load_overlay_page(non_p6_page_path.c_str(),non_p6_page);
+    require(!non_p6_result&&read_file(diagnostics_path)==
+                "overlay: "+non_p6_page_path.string()+" is not a P6 binary PPM\n",
+            id+": non-P6 image did not retain its format diagnostic");
+    ftruncate(diagnostic_fd,0);
+    lseek(diagnostic_fd,0,SEEK_SET);
+    ftruncate(diagnostic_fd,0);
+    lseek(diagnostic_fd,0,SEEK_SET);
+    bool zero_width_result=load_overlay_page(zero_width_page_path.c_str(),zero_width_page);
+    require(!zero_width_result&&read_file(diagnostics_path)==
+                "overlay: invalid width in "+zero_width_page_path.string()+"\n",
+            id+": zero-width P6 page did not retain its validation diagnostic");
+    ftruncate(diagnostic_fd,0);
+    lseek(diagnostic_fd,0,SEEK_SET);
+    bool zero_height_result=load_overlay_page(zero_height_page_path.c_str(),zero_height_page);
+    require(!zero_height_result&&read_file(diagnostics_path)==
+                "overlay: invalid height in "+zero_height_page_path.string()+"\n",
+            id+": zero-height P6 page did not retain its validation diagnostic");
+    ftruncate(diagnostic_fd,0);
+    lseek(diagnostic_fd,0,SEEK_SET);
+    fs::path missing_overlay_path=work/"missing_overlay.ppm";
+    OverlayPage missing_overlay_page;
+    bool missing_overlay_result=load_overlay_page(missing_overlay_path.c_str(),
+                                                   missing_overlay_page);
+    require(!missing_overlay_result&&read_file(diagnostics_path)==
+                "overlay: failed to read "+missing_overlay_path.string()+"\n",
+            id+": missing overlay file did not retain its read diagnostic");
+    bool mask_allocation_failure_reached=false;
+    bool mask_allocation_failure_propagated=false;
+    for(unsigned long failure_at=1ul;failure_at<=256ul&&!mask_allocation_failure_reached;++failure_at){
+        ftruncate(diagnostic_fd,0);
+        lseek(diagnostic_fd,0,SEEK_SET);
+        minify_allocation_count=0ul;
+        minify_allocation_failure_size=0ul;
+        minify_allocation_failure_at=failure_at;
+        OverlaySelector mask_failure_selector;
+        bool mask_failure_result=merge_overlay_into_encoded_page(
+            pages.front().c_str(),overlay,nullptr,0u,nullptr,0u,
+            mask_failure_selector,nullptr,nullptr,true);
+        minify_allocation_failure_at=0ul;
+        std::string current_diagnostics=read_file(diagnostics_path);
+        mask_allocation_failure_reached=current_diagnostics.find(
+            "encode: failed to prepare overlay masks")!=std::string::npos;
+        if(mask_allocation_failure_reached){
+            mask_allocation_failure_propagated=!mask_failure_result&&
+                current_diagnostics=="encode: failed to prepare overlay masks\n";
+        }
+    }
+    int restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(diagnostic_fd);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after mask allocation injection");
+    require(mask_allocation_failure_reached&&mask_allocation_failure_propagated,
+            id+": overlay mask allocation failure was not propagated");
+
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture overlay diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect overlay diagnostics");
+    close(diagnostic_fd);
+    bool allocation_failure_reached_apply=false;
+    bool apply_failure_propagated=false;
+    for(unsigned long failure_at=1ul;failure_at<=256ul&&!allocation_failure_reached_apply;++failure_at){
+        minify_allocation_count=0ul;
+        minify_allocation_failure_size=0ul;
+        minify_allocation_failure_at=failure_at;
+        OverlaySelector failure_selector;
+        bool failure_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+            nullptr,0u,failure_selector,nullptr,nullptr,true);
+        minify_allocation_failure_at=0ul;
+        allocation_failure_reached_apply=
+            read_file(diagnostics_path).find("encode: failed to apply overlay PPM")!=std::string::npos;
+        if(allocation_failure_reached_apply)apply_failure_propagated=!failure_result;
+    }
+    minify_allocation_failure_at=0ul;
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after overlay failure injection");
+    require(allocation_failure_reached_apply&&apply_failure_propagated,
+            id+": allocation failure did not reach and propagate overlay application error handling");
+
+    OverlayPage base;
+    require(load_overlay_page(pages.front().c_str(),base),id+": could not load base page metadata");
+    require(base.color_mode==1u&&!base.use_custom_palette,
+            id+": built-in grayscale palette was misclassified as custom");
+    fs::path footer_pages_dir=work/"footer_pages";
+    fs::create_directories(footer_pages_dir);
+    auto footer_encoded=run_cli(work,{"encode","--input=payload.bin","--ecc=0.5",
+        "--footer=overlay-footer","--page-width=180","--page-height=180",
+        "--output-dir="+footer_pages_dir.string(),"--prefix=footer_page"},
+        "footer_encode",payload);
+    expect_success(footer_encoded,id+" footer encode");
+    std::vector<std::string> footer_pages=ppm_paths(footer_pages_dir,"footer_page");
+    require(footer_pages.size()==1u,id+": expected one footer page");
+    OverlayPage footer_page;
+    require(load_overlay_page(footer_pages.front().c_str(),footer_page)&&
+                footer_page.footer_rows>0u&&
+                footer_page.data_height==footer_page.height-footer_page.footer_rows,
+            id+": footer rows were not recovered into the page geometry");
+    fs::path custom_palette_pages_dir=work/"custom_palette_pages";
+    fs::create_directories(custom_palette_pages_dir);
+    auto custom_palette_encoded=run_cli(work,{"encode","--input=payload.bin","--ecc=0.5",
+        "--palette=Cyan Black","--page-width=180","--page-height=180",
+        "--output-dir="+custom_palette_pages_dir.string(),"--prefix=custom_page"},
+        "custom_palette_encode",payload);
+    expect_success(custom_palette_encoded,id+" custom palette encode");
+    std::vector<std::string> custom_palette_pages=
+        ppm_paths(custom_palette_pages_dir,"custom_page");
+    require(custom_palette_pages.size()==1u,id+": expected one custom-palette page");
+    OverlayPage custom_palette_page;
+    require(load_overlay_page(custom_palette_pages.front().c_str(),custom_palette_page)&&
+                custom_palette_page.use_custom_palette&&
+                custom_palette_page.custom_symbol_bits==1u,
+            id+": custom palette metadata was not restored");
+    std::string page_before_overlay=read_file(pages.front());
+    platform_allocation_sizes.clear();
+    minify_allocation_count=0ul;
+    record_platform_allocation_sizes=true;
+    OverlaySelector cached_selector;
+    bool cached_merge_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,
+        nullptr,0u,nullptr,0u,cached_selector,nullptr,nullptr,true);
+    record_platform_allocation_sizes=false;
+    require(cached_merge_result,id+": baseline selector-cache merge failed");
+    std::string cached_page=read_file(pages.front());
+    write_file(pages.front(),page_before_overlay);
+    makocode::PaletteSymbolProfile selector_profile;
+    require(makocode::palette_symbol_profile(base.metadata.encoded_tile.palette_count,
+                selector_profile),id+": selector-cache profile is invalid");
+    usize selector_mask_bytes=(usize)(base.metadata.encoded_tile.ecc_block_count*
+                                      selector_profile.block_length);
+    usize selector_mask_capacity=64u;
+    while(selector_mask_capacity<selector_mask_bytes)selector_mask_capacity*=2u;
+    unsigned long selector_cache_allocation=0ul;
+    for(size_t i=0u;i<platform_allocation_sizes.size();++i){
+        if(platform_allocation_sizes[i]==selector_mask_capacity)
+            selector_cache_allocation=(unsigned long)i+1ul;
+    }
+    require(selector_cache_allocation>0ul,
+            id+": did not observe the selector-mask cache allocation");
+    usize largest_merge_allocation=*std::max_element(platform_allocation_sizes.begin(),
+                                                       platform_allocation_sizes.end());
+    unsigned largest_allocation_occurrences=0u;
+    unsigned long payload_rank_map_allocation=0ul;
+    unsigned long inverse_rank_map_allocation=0ul;
+    for(size_t i=0u;i<platform_allocation_sizes.size();++i){
+        if(platform_allocation_sizes[i]==largest_merge_allocation){
+            ++largest_allocation_occurrences;
+            if(!payload_rank_map_allocation)payload_rank_map_allocation=(unsigned long)i+1ul;
+            inverse_rank_map_allocation=(unsigned long)i+1ul;
+        }
+    }
+    require(largest_allocation_occurrences>=2u,
+            id+": did not observe both payload rank-map allocations");
+    minify_allocation_count=0ul;
+    minify_allocation_failure_size=0ul;
+    minify_allocation_failure_at=payload_rank_map_allocation;
+    OverlaySelector payload_rank_map_failure_selector;
+    bool payload_rank_map_failure_result=merge_overlay_into_encoded_page(
+        pages.front().c_str(),overlay,nullptr,0u,nullptr,0u,
+        payload_rank_map_failure_selector,nullptr,nullptr,true);
+    unsigned long payload_rank_map_failure_size=minify_allocation_failure_size;
+    minify_allocation_failure_at=0ul;
+    require(!payload_rank_map_failure_result&&
+                payload_rank_map_failure_size==largest_merge_allocation&&
+                read_file(pages.front())==page_before_overlay,
+            id+": payload rank-map allocation failure was not propagated");
+    minify_allocation_count=0ul;
+    minify_allocation_failure_size=0ul;
+    minify_allocation_failure_at=inverse_rank_map_allocation;
+    OverlaySelector inverse_rank_map_failure_selector;
+    bool inverse_rank_map_failure_result=merge_overlay_into_encoded_page(
+        pages.front().c_str(),overlay,nullptr,0u,nullptr,0u,
+        inverse_rank_map_failure_selector,nullptr,nullptr,true);
+    unsigned long inverse_rank_map_failure_size=minify_allocation_failure_size;
+    minify_allocation_failure_at=0ul;
+    require(!inverse_rank_map_failure_result&&
+                inverse_rank_map_failure_size==largest_merge_allocation&&
+                read_file(pages.front())==page_before_overlay,
+            id+": inverse rank-map allocation failure was not propagated");
+    minify_allocation_count=0ul;
+    minify_allocation_failure_size=0ul;
+    minify_allocation_failure_at=selector_cache_allocation;
+    OverlaySelector fallback_selector;
+    bool fallback_merge_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,
+        nullptr,0u,nullptr,0u,fallback_selector,nullptr,nullptr,true);
+    unsigned long selector_cache_failure_size=minify_allocation_failure_size;
+    minify_allocation_failure_at=0ul;
+    require(fallback_merge_result&&selector_cache_failure_size==selector_mask_capacity&&
+                read_file(pages.front())==cached_page,
+            id+": stack selector-mask fallback changed overlay output");
+    auto overlay_decode=run_cli(work,{"decode","--decoded-stdout",pages.front()},
+        "overlay_decode");
+    expect_success(overlay_decode,id+" overlay decode");
+    std::string expected_payload=read_file(payload);
+    check_decoded(overlay_decode.out,
+        std::vector<unsigned char>(expected_payload.begin(),expected_payload.end()),
+        0.0,id+" overlay");
+    makocode::ByteBuffer serialized_page;
+    minify_allocation_count=0ul;
+    minify_allocation_failure_size=0ul;
+    minify_allocation_failure_at=1ul;
+    bool serialized_result=serialize_overlay_page(base,serialized_page);
+    unsigned long serialized_failure_size=minify_allocation_failure_size;
+    minify_allocation_failure_at=0ul;
+    require(!serialized_result&&serialized_failure_size==64ul&&serialized_page.size==0u,
+            id+": metadata-header allocation failure did not abort overlay serialization");
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture canonical-page diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect canonical-page diagnostics");
+    close(diagnostic_fd);
+    OverlaySelector noncanonical_selector;
+    bool noncanonical_result=merge_overlay_into_encoded_page(mask.c_str(),overlay,
+        nullptr,0u,nullptr,0u,noncanonical_selector,nullptr,nullptr,true);
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after canonical-page check");
+    require(!noncanonical_result&&read_file(diagnostics_path)==
+                "encode: overlay requires canonical encoded pages\n",
+            id+": noncanonical page was not rejected at the canonical-page guard");
+    MetadataTile::Values zero_budget_tile=base.metadata.encoded_tile;
+    zero_budget_tile.overlay_erasure_budget=0u;
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture ECC budget diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect ECC budget diagnostics");
+    close(diagnostic_fd);
+    OverlaySelector invalid_budget_selector;
+    bool invalid_budget_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,
+        nullptr,0u,nullptr,0u,invalid_budget_selector,&zero_budget_tile,nullptr,true);
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after ECC budget check");
+    std::string budget_diagnostics=read_file(diagnostics_path);
+    require(!invalid_budget_result&&budget_diagnostics==
+                "encode: overlay requires a nonzero, valid ECC selector budget\n",
+            id+": invalid overlay ECC budget was not rejected by its metadata guard");
+    MetadataTile::Values overflow_tile=base.metadata.encoded_tile;
+    overflow_tile.ecc_block_count=U64_MAX_VALUE;
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture overflow diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect overflow diagnostics");
+    close(diagnostic_fd);
+    OverlaySelector overflow_selector;
+    bool overflow_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+        nullptr,0u,overflow_selector,&overflow_tile,nullptr,true);
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after overflow check");
+    std::string overflow_diagnostics=read_file(diagnostics_path);
+    require(!overflow_result&&overflow_diagnostics.find(
+                "encode: overlay selector exceeds ECC capacity")!=std::string::npos&&
+                overflow_diagnostics.find("encode: failed to apply overlay PPM")==std::string::npos,
+            id+": malformed overlay block count was not rejected at the ECC-capacity guard");
+
+    MetadataTile::Values page_index_overflow_tile=base.metadata.encoded_tile;
+    page_index_overflow_tile.page_index=U64_MAX_VALUE;
+    OverlaySelector page_index_overflow_selector;
+    std::string page_before_index_overflow=read_file(pages.front());
+    require(!merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+                nullptr,0u,page_index_overflow_selector,&page_index_overflow_tile,nullptr,true)&&
+                read_file(pages.front())==page_before_index_overflow,
+            id+": overflowing page index was accepted or changed the page");
+
+    MetadataTile::Values capacity_overflow_tile=base.metadata.encoded_tile;
+    capacity_overflow_tile.page_index=2u;
+    OverlaySelector capacity_overflow_selector;
+    capacity_overflow_selector.page_capacity_bits=U64_MAX_VALUE;
+    require(!merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+                nullptr,0u,capacity_overflow_selector,&capacity_overflow_tile,nullptr,true),
+            id+": page capacity beyond the payload was accepted");
+
+    MetadataTile::Values bootstrap_free_tile=base.metadata.encoded_tile;
+    makocode::PaletteSymbolProfile bootstrap_free_profile;
+    require(makocode::palette_symbol_profile(bootstrap_free_tile.palette_count,
+                bootstrap_free_profile),id+": bootstrap-free profile is invalid");
+    u64 bootstrap_free_symbols=makocode::palette_symbol_count_for_bytes(
+        bootstrap_free_profile,(usize)bootstrap_free_tile.ecc_original_bytes)+
+        bootstrap_free_tile.ecc_block_count*(u64)bootstrap_free_tile.ecc_parity;
+    bootstrap_free_tile.page_bits=bootstrap_free_symbols*32u;
+    OverlaySelector bootstrap_free_selector;
+    std::string page_before_bootstrap_free=read_file(pages.front());
+    require(merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+                nullptr,0u,bootstrap_free_selector,&bootstrap_free_tile,nullptr,true),
+            id+": bootstrap-free page layout was rejected");
+    write_file(pages.front(),page_before_bootstrap_free);
+
+    MetadataTile::Values invalid_page_dimensions=base.metadata.encoded_tile;
+    invalid_page_dimensions.page_width_pixels=0u;
+    OverlaySelector invalid_page_dimension_selector;
+    std::string page_before_invalid_dimensions=read_file(pages.front());
+    require(!merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+                nullptr,0u,invalid_page_dimension_selector,&invalid_page_dimensions,nullptr,true)&&
+                read_file(pages.front())==page_before_invalid_dimensions,
+            id+": zero-width page metadata was accepted or changed the page");
+
+    OverlaySelector shared_selector;
+    require(merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+                nullptr,0u,shared_selector,nullptr,nullptr,true),
+            id+": could not configure selector from the first page");
+    MetadataTile::Values mismatch_tile=base.metadata.encoded_tile;
+    u32 maximum_overlay_budget=(u32)mismatch_tile.ecc_parity-
+        2u*(u32)mismatch_tile.unknown_parity_budget;
+    require(maximum_overlay_budget>1u,id+": fixture has no alternate valid selector budget");
+    mismatch_tile.overlay_erasure_budget=
+        mismatch_tile.overlay_erasure_budget==maximum_overlay_budget
+            ? (u16)(maximum_overlay_budget-1u)
+            : (u16)maximum_overlay_budget;
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture selector diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect selector diagnostics");
+    close(diagnostic_fd);
+    bool mismatch_result=merge_overlay_into_encoded_page(pages.front().c_str(),overlay,nullptr,0u,
+        nullptr,0u,shared_selector,&mismatch_tile,nullptr,true);
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after selector check");
+    std::string selector_diagnostics=read_file(diagnostics_path);
+    require(!mismatch_result&&selector_diagnostics.find(
+                "encode: overlay selector settings differ between pages")!=std::string::npos&&
+                selector_diagnostics.find("encode: failed to apply overlay PPM")==std::string::npos,
+            id+": inconsistent overlay selector settings were not rejected at the page-consistency guard");
+
+    const char selector_password[]="overlay-selector-password";
+    fs::path password_pages_dir=work/"password_pages";
+    fs::create_directories(password_pages_dir);
+    auto password_encoded=run_cli(work,{"encode","--input=payload.bin","--ecc=0.5",
+        "--palette=White #FF0000 #00FF00 #0000FF Cyan Magenta Yellow Black",
+        "--password-cli=overlay-selector-password",
+        "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+        "--overlay-fraction=0.1","--overlay-ppm="+white_mask.string(),"--overlay-pages=all",
+        "--page-width=180","--page-height=180","--output-dir="+password_pages_dir.string(),
+        "--prefix=password_page"},"password_encode",payload);
+    expect_success(password_encoded,id+" password encode");
+    std::vector<std::string> password_pages=ppm_paths(password_pages_dir,"password_page");
+    require(password_pages.size()==1u,id+": expected one password-protected page");
+    OverlayPage password_base;
+    require(load_overlay_page(password_pages.front().c_str(),password_base),
+            id+": could not load password-protected page metadata");
+    require(password_base.color_mode==3u&&!password_base.use_custom_palette,
+            id+": built-in RGB/CMY palette was misclassified as custom");
+    std::string password_page_before=read_file(password_pages.front());
+    OverlaySelector password_probe_selector;
+    platform_allocation_sizes.clear();
+    minify_allocation_count=0ul;
+    record_platform_allocation_sizes=true;
+    bool password_probe_result=merge_overlay_into_encoded_page(password_pages.front().c_str(),overlay,
+        nullptr,0u,selector_password,sizeof(selector_password)-1u,
+        password_probe_selector,nullptr,nullptr,true);
+    record_platform_allocation_sizes=false;
+    require(password_probe_result,
+            id+": could not merge the password-protected page");
+    std::string salted_selector_page=read_file(password_pages.front());
+    write_file(password_pages.front(),password_page_before);
+    makocode::PaletteSymbolPasswordContext password_selector_context;
+    require(password_selector_context.derive(selector_password,sizeof(selector_password)-1u),
+            id+": could not derive the unsalted selector reference key");
+    makocode::PaletteSymbolProfile password_selector_profile;
+    require(makocode::palette_symbol_profile(password_base.metadata.encoded_tile.palette_count,
+                password_selector_profile),id+": password selector profile is invalid");
+    OverlaySelector unsalted_selector_reference;
+    unsalted_selector_reference.configured=true;
+    unsalted_selector_reference.seed=0u;
+    unsalted_selector_reference.placement_seed=
+        makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED;
+    unsalted_selector_reference.overlay_erasure_budget=
+        password_base.metadata.encoded_tile.overlay_erasure_budget;
+    unsalted_selector_reference.block_total=(u16)password_selector_profile.block_length;
+    unsalted_selector_reference.block_count=password_base.metadata.encoded_tile.ecc_block_count;
+    memcpy(unsalted_selector_reference.password_shuffle_key,
+        password_selector_context.shuffle_key(),
+        sizeof(unsalted_selector_reference.password_shuffle_key));
+    unsalted_selector_reference.has_password_shuffle_key=true;
+    require(merge_overlay_into_encoded_page(password_pages.front().c_str(),overlay,
+                nullptr,0u,nullptr,0u,unsalted_selector_reference,nullptr,nullptr,true),
+            id+": unsalted selector reference merge failed");
+    std::string unsalted_selector_page=read_file(password_pages.front());
+    write_file(password_pages.front(),password_page_before);
+    OverlaySelector no_key_selector_reference;
+    no_key_selector_reference.configured=true;
+    no_key_selector_reference.seed=0u;
+    no_key_selector_reference.placement_seed=
+        makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED;
+    no_key_selector_reference.overlay_erasure_budget=
+        password_base.metadata.encoded_tile.overlay_erasure_budget;
+    no_key_selector_reference.block_total=(u16)password_selector_profile.block_length;
+    no_key_selector_reference.block_count=password_base.metadata.encoded_tile.ecc_block_count;
+    require(merge_overlay_into_encoded_page(password_pages.front().c_str(),overlay,
+                nullptr,0u,nullptr,0u,no_key_selector_reference,nullptr,nullptr,true),
+            id+": unkeyed selector reference merge failed");
+    std::string no_key_selector_page=read_file(password_pages.front());
+    write_file(password_pages.front(),password_page_before);
+    require(salted_selector_page!=unsalted_selector_page&&
+                salted_selector_page!=no_key_selector_page,
+            id+": password selector did not use its salted shuffle key");
+    OverlaySelector unsalted_placement_reference;
+    unsalted_placement_reference.configured=true;
+    unsalted_placement_reference.seed=0u;
+    unsalted_placement_reference.placement_seed=
+        makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED;
+    unsalted_placement_reference.overlay_erasure_budget=
+        password_base.metadata.encoded_tile.overlay_erasure_budget;
+    unsalted_placement_reference.block_total=(u16)password_selector_profile.block_length;
+    unsalted_placement_reference.block_count=password_base.metadata.encoded_tile.ecc_block_count;
+    unsalted_placement_reference.page_capacity_bits=32u;
+    require(merge_overlay_into_encoded_page(password_pages.front().c_str(),overlay,
+                nullptr,0u,nullptr,0u,unsalted_placement_reference,nullptr,nullptr,true),
+            id+": unsalted placement reference merge failed");
+    std::string unsalted_placement_page=read_file(password_pages.front());
+    write_file(password_pages.front(),password_page_before);
+    OverlaySelector salted_placement_reference;
+    salted_placement_reference.configured=true;
+    salted_placement_reference.seed=0u;
+    salted_placement_reference.placement_seed=
+        makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED;
+    salted_placement_reference.overlay_erasure_budget=
+        password_base.metadata.encoded_tile.overlay_erasure_budget;
+    salted_placement_reference.block_total=(u16)password_selector_profile.block_length;
+    salted_placement_reference.block_count=password_base.metadata.encoded_tile.ecc_block_count;
+    salted_placement_reference.page_capacity_bits=32u;
+    salted_placement_reference.page_capacity_bits=32u;
+    salted_placement_reference.has_symbol_placement_salt=true;
+    for(usize i=0u;i<sizeof(salted_placement_reference.symbol_placement_salt);++i)
+        salted_placement_reference.symbol_placement_salt[i]=(u8)(i*7u+3u);
+    require(merge_overlay_into_encoded_page(password_pages.front().c_str(),overlay,
+                nullptr,0u,nullptr,0u,salted_placement_reference,nullptr,nullptr,true),
+            id+": salted placement reference merge failed");
+    std::string salted_placement_page=read_file(password_pages.front());
+    write_file(password_pages.front(),password_page_before);
+    require(salted_placement_page!=unsalted_placement_page,
+            id+": payload placement salt did not affect pixel-rank mapping");
+    unsigned long password_allocation_count=minify_allocation_count;
+    require(password_allocation_count>0ul,
+            id+": password selector derivation made no observable allocations");
+    saved_stderr=dup(STDERR_FILENO);
+    diagnostic_fd=open(diagnostics_path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);
+    require(saved_stderr>=0&&diagnostic_fd>=0,id+": could not capture password diagnostics");
+    was_quiet=makocode_test_quiet_stderr;
+    makocode_test_quiet_stderr=false;
+    require(dup2(diagnostic_fd,STDERR_FILENO)>=0,id+": could not redirect password diagnostics");
+    bool password_failure_reached=false;
+    bool password_failure_propagated=false;
+    for(unsigned long failure_at=1ul;failure_at<=password_allocation_count&&
+            !password_failure_reached;++failure_at){
+        ftruncate(diagnostic_fd,0);
+        lseek(diagnostic_fd,0,SEEK_SET);
+        minify_allocation_count=0ul;
+        minify_allocation_failure_size=0ul;
+        minify_allocation_failure_at=failure_at;
+        OverlaySelector failed_password_selector;
+        bool password_failure_result=merge_overlay_into_encoded_page(
+            password_pages.front().c_str(),overlay,nullptr,0u,
+            selector_password,sizeof(selector_password)-1u,
+            failed_password_selector,nullptr,nullptr,true);
+        minify_allocation_failure_at=0ul;
+        std::string current_diagnostics=read_file(diagnostics_path);
+        password_failure_reached=current_diagnostics.find(
+            "encode: failed to derive password-keyed overlay selector")!=std::string::npos;
+        if(password_failure_reached){
+            password_failure_propagated=!password_failure_result&&
+                current_diagnostics.find("encode: failed to apply overlay PPM")==std::string::npos;
+        }
+    }
+    restore_stderr_status=dup2(saved_stderr,STDERR_FILENO);
+    close(diagnostic_fd);
+    close(saved_stderr);
+    makocode_test_quiet_stderr=was_quiet;
+    require(restore_stderr_status>=0,id+": could not restore stderr after password failure injection");
+    require(password_failure_reached&&password_failure_propagated,
+            id+": password-key derivation allocation failure was not propagated");
+}
+
 static void canonical_overlay_multipage_case(){
     const std::string id="0105_canonical_overlay_multipage";fs::path work=make_work_dir(id),payload=work/"payload.bin",pages_dir=work/"pages";generate_bytes(work,payload,4096,103,"payload");
     fs::path black=work/"overlay.ppm",cyan=work/"overlay_second.ppm";expect_success(run_transform(work,{"overlay-mask","--output",black.string(),"--circle-color","0 0 0","--background-color","255 255 255","--width","1000","--height","1000"},"mask"),id+" black mask");expect_success(run_transform(work,{"overlay-mask","--output",cyan.string(),"--circle-color","0 255 255","--background-color","255 255 255","--width","1000","--height","1000"},"cyan"),id+" cyan mask");
@@ -13519,6 +14100,7 @@ static std::vector<TestCase> build_cases() {
     r.size=8; r.literal="makocode"; r.encode_args={"--page-width=160","--page-height=160","--ecc=fill","--palette","White Cyan Magenta Yellow"}; r.decode_args={"--palette","White Cyan Magenta Yellow"}; r.transform_args={"--scale-x","2.701","--scale-y","2.701","--seed","2701"}; r.white_checker=true; rt("0077_tiny_palette_4_white_checker","Four-color tiny page with white checker overwrite",r); r={};
     r.size=8; r.literal="makocode"; r.encode_args={"--page-width=480","--page-height=480","--ecc=fill","--palette","FFFFFF FF0000 00FF00 0000FF 00FFFF FF00FF FFFF00 000000"}; r.decode_args={"--palette","FFFFFF FF0000 00FF00 0000FF 00FFFF FF00FF FFFF00 000000"}; r.transform_args={"--scale-x","2.701","--scale-y","2.701","--seed","2701"}; r.white_checker=true; rt("0078_tiny_palette_8_white_checker","Eight-color tiny page with diagonal white damage",r); r={};
 
+    cases.push_back({"0508_overlay_page_write_failure","Overlay merge propagates output write failures",[](const fs::path&){overlay_output_write_failure_case();}});
     auto overlay=[&](OverlayConfig cfg){cases.push_back({cfg.id,"Overlay CLI merge and decode checks",[cfg](const fs::path&){overlay_case(cfg);}});};
     OverlayConfig oc;oc.id="0046_overlay_e2e";oc.fraction="0.992156862745098";overlay(oc);
     oc=OverlayConfig{};oc.id="0047_overlay_palette_cmyy";oc.fraction="0.992156862745098";oc.palette="White Cyan Magenta Yellow";oc.circle="255 255 0";oc.skip_grayscale=true;oc.allowed_colors="0 0 0;255 255 255;0 255 255;255 0 255;255 255 0";overlay(oc);
