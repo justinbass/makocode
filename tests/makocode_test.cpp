@@ -2876,6 +2876,18 @@ static void page_fit_case(){
     fs::path payload=work/"payload.bin";
     generate_bytes(work,payload,8192,seed,"payload");
     auto bytes=read_file(payload);
+    for(const auto& dimensions:std::vector<std::pair<unsigned,unsigned>>{{7u,160u},{160u,6u}}){
+        fs::path undersized_pages=work/(std::to_string(dimensions.first)+"x"+std::to_string(dimensions.second));
+        auto undersized=run_cli(work,encode_file_args(payload,undersized_pages,"undersized",{
+            "--page-width="+std::to_string(dimensions.first),
+            "--page-height="+std::to_string(dimensions.second)}),"undersized_encode");
+        expect_failure(undersized,id+" undersized encode");
+        require((undersized.out+undersized.err).find(
+                    "encode: page is too small for the metadata bootstrap")!=std::string::npos,
+                id+": undersized page diagnostic missing");
+        require(ppm_paths(undersized_pages,"undersized").empty(),
+                id+": undersized page emitted PPM output");
+    }
     for(const std::string& mode:{"both","height","width"}){
         fs::path pages_dir=work/(mode+"_pages");fs::create_directories(pages_dir);
         std::vector<std::string> args={"encode","--output-dir="+pages_dir.string(),"--prefix="+mode};
@@ -6574,6 +6586,7 @@ static std::vector<TestCase> build_cases() {
     r.size=8192; rt("0005_baseline_8k_auto", "8 KiB payload with automatically selected ECC", r); r={};
     r.size=8192; rt("0006_baseline_8k_auto_seeded", "8 KiB payload with automatically selected ECC", r); r={};
     r.size=131072; r.encode_args={"--page-width=700", "--page-height=700"}; r.require_multiple_pages=true; rt("0007_baseline_multi_page_auto", "128 KiB multi-page payload", r); r={};
+    r.size=131072; r.encode_args={"--page-width=700", "--page-height=700", "--no-fiducials"}; r.decode_args={"--no-fiducials"}; r.require_multiple_pages=true; rt("0530_multipage_no_fiducials", "Multi-page encoding without fiducials preserves page data", r); r={};
     r.size=12000; r.encode_args={"--ecc=fill"}; rt("0008_ecc_fill_moderate", "ECC fill moderate payload", r); r={};
     r.size=1024; r.encode_args={"--page-width=1400", "--page-height=1800", "--ecc=fill"}; rt("0009_ecc_fill_sparse_large_page", "ECC fill sparse large page", r); r={};
     const char* palettes[] = {"White Black", "White Cyan Magenta", "White Cyan Magenta Yellow", "White Cyan Magenta Yellow Black"};
@@ -12566,6 +12579,126 @@ static std::vector<TestCase> build_cases() {
                                              0u, 0u, 2u, false, 1u, 2u),
                 "0503: ECC fill accepted more overlay erasures than parity");
     }});
+    cases.push_back({"0555_encode_rejects_overlay_budget_above_parity",
+                     "Encoding rejects an overlay erasure budget larger than explicit ECC parity",
+                     [](const fs::path&) {
+                         const std::string id = "0555_encode_rejects_overlay_budget_above_parity";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay = work / "overlay.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         write_file(overlay, "P6\n180 180\n255\n" + pixels);
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--ecc=0.01", "--overlay-fraction=0.99",
+                             "--overlay-ppm=" + overlay.string(),
+                             "--overlay-pages=all"}, "overlay_budget_above_parity");
+                         expect_failure(encoded, id + " encode");
+                         require((encoded.out + encoded.err).find(
+                                     "palette-symbol ECC cannot cover the requested overlay") !=
+                                     std::string::npos,
+                                 id + ": overlay/parity diagnostic missing");
+                     }});
+    cases.push_back({"0556_encode_rejects_overflowing_over_barcode_footer_budget",
+                     "Encoding rejects an over-barcode footer error count that exceeds its ECC field",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0556_encode_rejects_overflowing_over_barcode_footer_budget";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=footer",
+                             "--page-width=1600", "--page-height=1200",
+                             "--footer=!!", "--footer-over-barcode",
+                             "--font-size=128", "--ecc=fill"},
+                             "over_barcode_footer_budget");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: over-barcode footer exceeds the supported ECC error budget") !=
+                                     std::string::npos,
+                                 id + ": over-barcode footer budget diagnostic missing");
+                         require(ppm_paths(output, "footer").empty(),
+                                 id + ": output pages were created after footer budget rejection");
+                     }});
+    cases.push_back({"0557_encode_counts_totalpages_over_barcode_budget",
+                     "Encoding reserves the expanded page-count token in the over-barcode ECC budget",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0557_encode_counts_totalpages_over_barcode_budget";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=footer",
+                             "--page-width=1600", "--page-height=1200",
+                             "--footer=%totalpages", "--footer-over-barcode",
+                             "--font-size=14", "--ecc=fill"},
+                             "totalpages_over_barcode_budget");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: over-barcode footer exceeds the supported ECC error budget") !=
+                                     std::string::npos,
+                                 id + ": expanded page-count budget diagnostic missing");
+                         require(ppm_paths(output, "footer").empty(),
+                                 id + ": output pages were created after budget rejection");
+                     }});
+    cases.push_back({"0558_encode_counts_page_over_barcode_budget",
+                     "Encoding reserves the expanded page-number token in the over-barcode ECC budget",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0558_encode_counts_page_over_barcode_budget";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=footer",
+                             "--page-width=1600", "--page-height=1200",
+                             "--footer=%page", "--footer-over-barcode",
+                             "--font-size=14", "--ecc=fill"},
+                             "page_over_barcode_budget");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: over-barcode footer exceeds the supported ECC error budget") !=
+                                     std::string::npos,
+                                 id + ": expanded page-number budget diagnostic missing");
+                         require(ppm_paths(output, "footer").empty(),
+                                 id + ": output pages were created after budget rejection");
+                     }});
+    cases.push_back({"0559_encode_accounts_for_escaped_footer_token",
+                     "Encoding budgets escaped footer tokens as literal text",
+                     [](const fs::path&) {
+                         const std::string id = "0559_encode_accounts_for_escaped_footer_token";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=footer",
+                             "--page-width=1600", "--page-height=1200",
+                             "--footer=\\%page", "--footer-over-barcode",
+                             "--font-size=1", "--ecc=fill"},
+                             "escaped_footer_token_budget");
+                         require(encoded.status == 0,
+                                 id + ": escaped literal token was charged as an expanded page number");
+                         require(!ppm_paths(output, "footer").empty(),
+                                 id + ": successful encode did not create a page");
+                     }});
     cases.push_back({"0504_ecc_fill_rejects_insufficient_unknown_budget","ECC fill rejects an insufficient unknown error budget",[](const fs::path&){
         ImageMappingConfig mapping;
         PageFooterConfig footer;
@@ -13775,6 +13908,28 @@ static std::vector<TestCase> build_cases() {
                 "0205: stdin buffer was not released after the size-limit failure");
     }});
     cases.push_back({"0123_metadata_pages","Metadata tiles appear only on selected pages",[](const fs::path&){metadata_pages_case();}});
+    cases.push_back({"0546_encode_rejects_metadata_page_beyond_output",
+                     "Encoding rejects metadata selection beyond the generated page count",
+                     [](const fs::path&) {
+                         const std::string id = "0546_encode_rejects_metadata_page_beyond_output";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 546u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages=4"},
+                             "encode", payload);
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "--metadata-pages contains a page beyond the encoded page count") !=
+                                     std::string::npos,
+                                 id + ": out-of-range metadata page was not reported");
+                     }});
     cases.push_back({"0086_decoded_file","Decoded file retains metadata and archive bytes",[](const fs::path&){decoded_file_case();}});
     cases.push_back({"0072_decode_scale_318","Decode a 160x160 page rendered at 3.18 pixels per module",[](const fs::path&){decode_scale_318_case();}});
     cases.push_back({"0079_decode_affine_cell_sampling","Affine retry sampling preserves translated cell coordinates",[](const fs::path&){affine_cell_sampling_case();}});
@@ -14226,6 +14381,1605 @@ static std::vector<TestCase> build_cases() {
                     color.b == 29u,
                 id + ": rejected token modified output values");
     }});
+    cases.push_back({"0520_overlay_ignore_colors_deduplicates_aliases",
+                     "Overlay ignore colors deduplicate equivalent palette spellings",
+                     [](const fs::path&) {
+                         const char text[] = "White #FFFFFF White";
+                         OverlayIgnoreColorList colors;
+                         require(parse_overlay_ignore_colors(
+                                     text, sizeof(text) - 1u, colors),
+                                 "Overlay ignore-color parser rejected valid colors");
+                         require(colors.count == 1u &&
+                                     colors.colors[0].r == 255u &&
+                                     colors.colors[0].g == 255u &&
+                                     colors.colors[0].b == 255u,
+                                 "Equivalent ignore colors were not deduplicated");
+                     }});
+    cases.push_back({"0521_overlay_ignore_colors_rejects_more_than_64",
+                     "Overlay ignore colors reject a list that exceeds the supported limit",
+                     [](const fs::path&) {
+                         static const char hex[] = "0123456789ABCDEF";
+                         std::string text;
+                         for (unsigned value = 0u; value <= 64u; ++value) {
+                             if (!text.empty()) text.push_back(' ');
+                             text.push_back('#');
+                             text.push_back(hex[(value >> 20u) & 15u]);
+                             text.push_back(hex[(value >> 16u) & 15u]);
+                             text.push_back(hex[(value >> 12u) & 15u]);
+                             text.push_back(hex[(value >> 8u) & 15u]);
+                             text.push_back(hex[(value >> 4u) & 15u]);
+                             text.push_back(hex[value & 15u]);
+                         }
+                         OverlayIgnoreColorList colors;
+                         require(!parse_overlay_ignore_colors(
+                                     text.data(), text.size(), colors),
+                                 "Overlay ignore-color parser accepted 65 entries");
+                         require(colors.count == 64u,
+                                 "Rejected ignore-color list did not stop at 64 entries");
+                     }});
+    cases.push_back({"0522_overlay_ignore_colors_accepts_delimiter_only_input",
+                     "Overlay ignore colors accept input containing only delimiters",
+                     [](const fs::path&) {
+                         const char text[] = " ,\t;\n";
+                         OverlayIgnoreColorList colors;
+                         colors.count = MAX_OVERLAY_IGNORE_COLORS;
+                         require(parse_overlay_ignore_colors(
+                                     text, sizeof(text) - 1u, colors),
+                                 "Delimiter-only ignore-color input was rejected");
+                         require(colors.count == 0u,
+                                 "Delimiter-only input retained prior color entries");
+                     }});
+    cases.push_back({"0540_encode_rejects_duplicate_page_overlays",
+                     "Encoding rejects two overlay images assigned to the same page",
+                     [](const fs::path&) {
+                         const std::string id = "0540_encode_rejects_duplicate_page_overlays";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay_a = work / "overlay_a.ppm";
+                         fs::path overlay_b = work / "overlay_b.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         const std::string ppm = "P6\n180 180\n255\n" + pixels;
+                         write_file(overlay_a, ppm);
+                         write_file(overlay_b, ppm);
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--ecc=0.5", "--overlay-fraction=0.1",
+                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages=1",
+                             "--overlay-ppm=" + overlay_b.string(), "--overlay-pages=1"},
+                             "duplicate_overlay_page");
+                         expect_failure(encoded, id + " encode");
+                         require((encoded.out + encoded.err).find(
+                                     "a page cannot have more than one overlay image") !=
+                                     std::string::npos,
+                                 id + ": duplicate overlay assignment diagnostic missing");
+                     }});
+    cases.push_back({"0544_encode_rejects_duplicate_all_page_overlays",
+                     "Encoding rejects two `all` overlays assigned to the same page",
+                     [](const fs::path&) {
+                         const std::string id = "0544_encode_rejects_duplicate_all_page_overlays";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay_a = work / "overlay_a.ppm";
+                         fs::path overlay_b = work / "overlay_b.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         const std::string ppm = "P6\n180 180\n255\n" + pixels;
+                         write_file(overlay_a, ppm);
+                         write_file(overlay_b, ppm);
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--ecc=0.5", "--overlay-fraction=0.1",
+                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages=all",
+                             "--overlay-ppm=" + overlay_b.string(), "--overlay-pages=all"},
+                             "duplicate_all_overlay_page");
+                         expect_failure(encoded, id + " encode");
+                         require((encoded.out + encoded.err).find(
+                                     "a page cannot have more than one overlay image") !=
+                                     std::string::npos,
+                                 id + ": duplicate all-overlay assignment diagnostic missing");
+                     }});
+    cases.push_back({"0545_encode_overlay_page_assignment_allocation_failure",
+                     "Encoding reports failure when overlay page assignments cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0545_encode_overlay_page_assignment_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay = work / "overlay.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         write_file(overlay, "P6\n180 180\n255\n" + pixels);
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=page",
+                                 "--page-width=180",
+                                 "--page-height=180",
+                                 "--ecc=0.5",
+                                 "--overlay-fraction=0.1",
+                                 "--overlay-ppm=" + overlay.string(),
+                                 "--overlay-pages=all"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         std::vector<usize> assignment_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == 64u) {
+                                 assignment_allocations.push_back(i);
+                             }
+                         }
+                         require(!assignment_allocations.empty(),
+                                 id + ": page-assignment-sized allocations were not recorded");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool assignment_failure_reported = false;
+                         for (usize allocation_index : assignment_allocations) {
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 && failed_size == 64ul &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to allocate overlay page assignments") !=
+                                     std::string::npos) {
+                                 assignment_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(assignment_failure_reported,
+                                 id + ": overlay page-assignment failure was not reported");
+                     }});
+    cases.push_back({"0547_encode_metadata_page_selection_allocation_failure",
+                     "Encoding reports failure when metadata page selection cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0547_encode_metadata_page_selection_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         generate_bytes(work, payload, 32768u, 78231u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=metadata",
+                                 "--page-width=400",
+                                 "--page-height=400",
+                                 "--ecc=0.8",
+                                 "--metadata-pages=last"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = ppm_paths(output, "metadata").size();
+                         require(page_count > 1u,
+                                 id + ": control encode did not produce multiple pages");
+                         usize selection_allocation_size = 64u;
+                         while (selection_allocation_size < page_count) {
+                             selection_allocation_size *= 2u;
+                         }
+                         std::vector<usize> selection_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == selection_allocation_size) {
+                                 selection_allocations.push_back(i);
+                             }
+                         }
+                         require(!selection_allocations.empty(),
+                                 id + ": metadata selection-sized allocations were not recorded");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool selection_failure_reported = false;
+                         for (usize allocation_index : selection_allocations) {
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 &&
+                                 failed_size == selection_allocation_size &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to allocate metadata page selection") !=
+                                     std::string::npos) {
+                                 selection_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(selection_failure_reported,
+                                 id + ": metadata page-selection failure was not reported");
+                     }});
+    cases.push_back({"0548_encode_footer_layout_failure_propagates",
+                     "Encoding reports when final footer layout cannot fit the generated page count",
+                     [](const fs::path&) {
+                         const std::string id = "0548_encode_footer_layout_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         generate_bytes(work, payload, 16384u, 732881u, "payload");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--page-width=100", "--page-height=24",
+                             "--no-fiducials", "--footer=123456789012345678901%totalpages",
+                             "--font-size=1", "--ecc=1.0",
+                             "--prefix=probe", "--output-dir=" + output.string()},
+                             "footer_layout_failure");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find("encode: footer layout did not converge") !=
+                                     std::string::npos,
+                                 id + ": final page-count footer failure was not reported");
+                         require(ppm_paths(output, "probe").empty(),
+                                 id + ": output pages were created after layout failure");
+                     }});
+    cases.push_back({"0549_encode_random_page_filler_failure",
+                     "Encoding reports when secure randomness for page filler fails",
+                     [](const fs::path&) {
+                         const std::string id = "0549_encode_random_page_filler_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "stdin.bin";
+                         write_file(payload, std::string(128u, 'r'));
+                         auto encoded = run_process(
+                             {test_executable().string(),
+                              "--encode-filler-random-failure"},
+                             work, payload, work / "random_failure.out",
+                             work / "random_failure.err");
+                         expect_success(encoded, id + " helper");
+                         require(encoded.err.find(
+                                     "encode: failed to generate random page filler") !=
+                                     std::string::npos,
+                                 id + ": random filler failure was not reported");
+                     }});
+    cases.push_back({"0550_encode_page_filler_buffer_allocation_failure",
+                     "Encoding reports when the random page filler buffer cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id = "0550_encode_page_filler_buffer_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         write_file(payload, std::string(128u, 'r'));
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=filler",
+                                 "--page-width=320",
+                                 "--page-height=320",
+                                 "--ecc=fill",
+                                 "--fill-pages=1"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()), argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = true;
+                         fflush(stdout);
+                         int saved_stdout = dup(STDOUT_FILENO);
+                         int output_sink = open("/dev/null", O_WRONLY);
+                         require(saved_stdout >= 0 && output_sink >= 0,
+                                 id + ": could not capture encoder output");
+                         require(dup2(output_sink, STDOUT_FILENO) >= 0,
+                                 id + ": could not redirect encoder output");
+                         close(output_sink);
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(minify_allocation_count == platform_allocation_sizes.size() &&
+                                     !platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+
+                         bool filler_allocation_failure_reported = false;
+                         usize candidate_count = 0u;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             // The fixed fixture grows its frame buffer to 64 KiB.
+                             if (platform_allocation_sizes[allocation_index] != 65536u) {
+                                 continue;
+                             }
+                             ++candidate_count;
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 &&
+                                 failed_size == platform_allocation_sizes[allocation_index] &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to prepare random page filler") !=
+                                     std::string::npos) {
+                                 filler_allocation_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         fflush(stdout);
+                         int stdout_restore_status = dup2(saved_stdout, STDOUT_FILENO);
+                         close(saved_stdout);
+                         require(stdout_restore_status >= 0,
+                                 id + ": could not restore encoder output");
+                         require(candidate_count > 0u,
+                                 id + ": 64 KiB encoder allocation was not recorded");
+                         require(filler_allocation_failure_reported,
+                                 id + ": random page filler allocation failure was not reported");
+                     }});
+    cases.push_back({"0541_encode_rejects_overlay_page_beyond_output",
+                     "Encoding rejects overlay page numbers beyond the output page count",
+                     [](const fs::path&) {
+                         const std::string id = "0541_encode_rejects_overlay_page_beyond_output";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay = work / "overlay.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         write_file(overlay, "P6\n180 180\n255\n" + pixels);
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--ecc=0.5", "--overlay-fraction=0.1",
+                             "--overlay-ppm=" + overlay.string(), "--overlay-pages=2"},
+                             "overlay_page_beyond_output");
+                         expect_failure(encoded, id + " encode");
+                         require((encoded.out + encoded.err).find(
+                                     "--overlay-pages contains a page beyond the encoded page count") !=
+                                     std::string::npos,
+                                 id + ": out-of-range overlay page diagnostic missing");
+                     }});
+    cases.push_back({"0542_encode_resolves_overlay_pages_last",
+                     "Encoding resolves last-page overlay selectors before checking assignment conflicts",
+                     [](const fs::path&) {
+                         const std::string id = "0542_encode_resolves_overlay_pages_last";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay_a = work / "overlay_a.ppm";
+                         fs::path overlay_b = work / "overlay_b.ppm";
+                         fs::path plain_pages_dir = work / "plain_pages";
+                         fs::path output = work / "overlaid_pages";
+                         generate_bytes(work, payload, 32768u, 18142u, "payload");
+                         const std::string pixels(400u * 400u * 3u, '\0');
+                         const std::string ppm = "P6\n400 400\n255\n" + pixels;
+                         write_file(overlay_a, ppm);
+                         write_file(overlay_b, ppm);
+                         auto plain = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + plain_pages_dir.string(),
+                             "--prefix=plain", "--page-width=400", "--page-height=400",
+                             "--ecc=0.8"}, "plain_encode");
+                         expect_success(plain, id + " plain encode");
+                         require(ppm_paths(plain_pages_dir, "plain").size() > 1u,
+                                 id + ": control encode did not produce multiple pages");
+
+                         auto duplicate = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=overlay", "--page-width=400", "--page-height=400",
+                             "--ecc=0.8", "--overlay-fraction=0.1",
+                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages=last",
+                             "--overlay-ppm=" + overlay_b.string(), "--overlay-pages=last"},
+                             "duplicate_last_overlay");
+                         expect_failure(duplicate, id + " duplicate last-page overlays");
+                         require((duplicate.out + duplicate.err).find(
+                                     "a page cannot have more than one overlay image") !=
+                                     std::string::npos,
+                                 id + ": last-page overlay selector did not resolve to the same page");
+                     }});
+    cases.push_back({"0543_encode_resolves_overlay_pages_middle",
+                     "Encoding resolves middle-page overlay selectors before checking assignment conflicts",
+                     [](const fs::path&) {
+                         const std::string id = "0543_encode_resolves_overlay_pages_middle";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay_a = work / "overlay_a.ppm";
+                         fs::path overlay_b = work / "overlay_b.ppm";
+                         fs::path plain_pages_dir = work / "plain_pages";
+                         fs::path output = work / "overlaid_pages";
+                         generate_bytes(work, payload, 32768u, 18143u, "payload");
+                         const std::string pixels(400u * 400u * 3u, '\0');
+                         const std::string ppm = "P6\n400 400\n255\n" + pixels;
+                         write_file(overlay_a, ppm);
+                         write_file(overlay_b, ppm);
+                         auto plain = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + plain_pages_dir.string(),
+                             "--prefix=plain", "--page-width=400", "--page-height=400",
+                             "--ecc=0.8"}, "plain_encode");
+                         expect_success(plain, id + " plain encode");
+                         usize page_count = ppm_paths(plain_pages_dir, "plain").size();
+                         require(page_count >= 3u,
+                                 id + ": control encode did not produce three pages");
+                         usize middle_page = page_count / 2u + page_count % 2u;
+                         require(middle_page > 1u && middle_page < page_count,
+                                 id + ": middle page is not distinct from first and last");
+
+                         auto duplicate = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--prefix=overlay", "--page-width=400", "--page-height=400",
+                             "--ecc=0.8", "--overlay-fraction=0.1",
+                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages=middle",
+                             "--overlay-ppm=" + overlay_b.string(),
+                             "--overlay-pages=" + std::to_string(middle_page)},
+                             "duplicate_middle_overlay");
+                         expect_failure(duplicate, id + " duplicate middle-page overlays");
+                         require((duplicate.out + duplicate.err).find(
+                                     "a page cannot have more than one overlay image") !=
+                                     std::string::npos,
+                                 id + ": middle-page overlay selector did not resolve to the expected page");
+                     }});
+    cases.push_back({"0523_encode_summary_filename_allocation_failure",
+                     "Encoding reports failure when the multi-page summary filename cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id = "0523_encode_summary_filename_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         std::string contents(8192u, '\0');
+                         u32 state = 0x45D9F3Bu;
+                         for (char& byte : contents) {
+                             state ^= state << 13u;
+                             state ^= state >> 17u;
+                             state ^= state << 5u;
+                             byte = static_cast<char>(state & 0xFFu);
+                         }
+                         write_file(payload, contents);
+                         auto encode = [&](const fs::path& output) {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=summary",
+                                 "--page-width=320",
+                                 "--page-height=320"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()), argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int successful_status = encode(pages);
+                         record_platform_allocation_sizes = false;
+                         usize allocation_count = static_cast<usize>(minify_allocation_count);
+                         require(successful_status == 0,
+                                 id + ": control encode failed");
+                         require(allocation_count == platform_allocation_sizes.size() &&
+                                     allocation_count >= 2u,
+                                 id + ": could not record the encoder allocations");
+                         usize summary_name_allocation = allocation_count - 2u;
+                         require(platform_allocation_sizes[summary_name_allocation] == 64u &&
+                                     platform_allocation_sizes[allocation_count - 1u] > 64u,
+                                 id + ": summary filename allocation was not isolated");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry : fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count > 1u,
+                                 id + ": control encode did not produce multiple pages");
+
+                         fs::remove_all(pages);
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_size = 0ul;
+                         minify_allocation_failure_at = static_cast<unsigned long>(summary_name_allocation + 1u);
+                         int failed_status = encode(pages);
+                         unsigned long failed_size = minify_allocation_failure_size;
+                         unsigned long failure_index = minify_allocation_count;
+                         minify_allocation_failure_at = 0ul;
+                         require(failed_status == 1,
+                                 id + ": encode succeeded after summary filename allocation failed");
+                         require(failure_index == summary_name_allocation + 1u &&
+                                     failed_size == platform_allocation_sizes[summary_name_allocation],
+                                 id + ": allocation failpoint missed the summary filename");
+                     }});
+    cases.push_back({"0531_encode_page_format_failure_propagates",
+                     "Encoding reports a page-formatting failure",
+                     [](const fs::path&) {
+                         const std::string id = "0531_encode_page_format_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 2048u, 531u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=format",
+                                 "--page-width=180",
+                                 "--page-height=180",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(!platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+                         fs::remove_all(pages);
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool format_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             usize raster_bytes = 180u * 180u;
+                             if (platform_allocation_sizes[allocation_index] < raster_bytes ||
+                                 platform_allocation_sizes[allocation_index] > raster_bytes * 2u) {
+                                 continue;
+                             }
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to format ppm page") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": page-format failure was not propagated");
+                                 format_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(format_failure_reported,
+                                 id + ": could not reach the page-format failure path");
+                     }});
+    cases.push_back({"0538_encode_single_page_format_failure_propagates",
+                     "Single-page encoding reports a PPM formatting failure",
+                     [](const fs::path&) {
+                         const std::string id = "0538_encode_single_page_format_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 128u, 538u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=single-format",
+                                 "--page-width=180",
+                                 "--page-height=180",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(!platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry : fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count == 1u,
+                                 id + ": control encode did not produce one page");
+                         fs::remove_all(pages);
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool format_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             usize raster_bytes = 180u * 180u;
+                             if (platform_allocation_sizes[allocation_index] < raster_bytes ||
+                                 platform_allocation_sizes[allocation_index] > raster_bytes * 2u) {
+                                 continue;
+                             }
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to format ppm") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": PPM-format failure was not propagated");
+                                 format_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(format_failure_reported,
+                                 id + ": could not reach the single-page PPM-format failure path");
+                     }});
+    cases.push_back({"0532_encode_footer_text_failure_propagates",
+                     "Encoding reports failure when per-page footer text cannot be built",
+                     [](const fs::path&) {
+                         const std::string id = "0532_encode_footer_text_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 2048u, 532u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=footer",
+                                 "--page-width=180",
+                                 "--page-height=180",
+                                 "--footer=page %page of %totalpages",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(!platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry : fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count > 1u,
+                                 id + ": control encode did not produce multiple pages");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool footer_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             if (platform_allocation_sizes[allocation_index] > 128u) continue;
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             int saved_stdout = dup(STDOUT_FILENO);
+                             int discard_fd = open("/dev/null", O_WRONLY);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0 &&
+                                         saved_stdout >= 0 && discard_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0 &&
+                                         dup2(discard_fd, STDOUT_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             close(discard_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             fflush(stdout);
+                             int stderr_restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             int stdout_restore_status = dup2(saved_stdout, STDOUT_FILENO);
+                             close(saved_stderr);
+                             close(saved_stdout);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(stderr_restore_status >= 0 && stdout_restore_status >= 0,
+                                     id + ": could not restore captured streams");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to build footer text") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": footer text failure was not propagated");
+                                 footer_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(footer_failure_reported,
+                                 id + ": could not reach the footer-text failure path");
+                     }});
+    cases.push_back({"0539_encode_single_page_footer_text_failure_propagates",
+                     "Single-page encoding reports failure when footer text cannot be built",
+                     [](const fs::path&) {
+                         const std::string id = "0539_encode_single_page_footer_text_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 64u, 539u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=footer",
+                                 "--page-width=180",
+                                 "--page-height=180",
+                                 "--footer=page %page of %totalpages",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(!platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry : fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count == 1u,
+                                 id + ": control encode did not produce one page");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool footer_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             if (platform_allocation_sizes[allocation_index] > 128u) continue;
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             int saved_stdout = dup(STDOUT_FILENO);
+                             int discard_fd = open("/dev/null", O_WRONLY);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0 &&
+                                         saved_stdout >= 0 && discard_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0 &&
+                                         dup2(discard_fd, STDOUT_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             close(discard_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             fflush(stdout);
+                             int stderr_restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             int stdout_restore_status = dup2(saved_stdout, STDOUT_FILENO);
+                             close(saved_stderr);
+                             close(saved_stdout);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(stderr_restore_status >= 0 && stdout_restore_status >= 0,
+                                     id + ": could not restore captured streams");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to build footer text") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": footer text failure was not propagated");
+                                 footer_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(footer_failure_reported,
+                                 id + ": could not reach the single-page footer-text failure path");
+                     }});
+    cases.push_back({"0524_multipage_password_overlay_roundtrip",
+                     "A visible password is forwarded when merging overlays across encoded pages",
+                     [](const fs::path&) {
+                         const std::string id = "0524_multipage_password_overlay_roundtrip";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay = work / "overlay.ppm";
+                         fs::path pages_dir = work / "pages";
+                         generate_bytes(work, payload, 10000u, 103u, "payload");
+                         ProcessResult mask = run_transform(work,
+                             {"overlay-mask", "--output", overlay.string(),
+                              "--circle-color", "0 0 0", "--background-color",
+                              "255 255 255", "--width", "180", "--height", "180"},
+                             "overlay_mask");
+                         expect_success(mask, id + " overlay mask");
+                         ProcessResult encoded = run_cli(work,
+                             {"encode", "--input=payload.bin", "--ecc=0.9",
+                              "--overlay-fraction=0.1", "--overlay-ppm=" + overlay.string(),
+                              "--overlay-pages=all", "--page-width=180", "--page-height=180",
+                              "--prefix=page", "--output-dir=" + pages_dir.string(),
+                              "--password-cli=overlay-pass",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},
+                             "encode");
+                         expect_success(encoded, id + " encode");
+                         std::vector<std::string> pages = ppm_paths(pages_dir, "page");
+                         require(pages.size() > 1u,
+                                 id + ": fixture did not produce multiple pages");
+                         fs::path decoded_dir = work / "decoded";
+                         ProcessResult decoded = run_cli(work,
+                             decode_file_args(pages, decoded_dir,
+                                              {"--password-cli=overlay-pass"}),
+                             "decode");
+                         expect_success(decoded, id + " decode");
+                         compare_files(payload, decoded_dir / "payload.bin", id);
+                     }});
+    cases.push_back({"0525_encode_page_ppm_write_failure",
+                     "Encoding reports failure when a page output path is a directory",
+                     [](const fs::path&) {
+                         const std::string id = "0525_encode_page_ppm_write_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages_dir = work / "pages";
+                         generate_bytes(work, payload, 10000u, 214u, "payload");
+                         fs::create_directories(pages_dir / "blocked_page_0001.ppm");
+                         ProcessResult encoded = run_cli(work,
+                             encode_file_args(payload, pages_dir, "blocked",
+                                              {"--page-width=180", "--page-height=180"}),
+                             "encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find("encode: failed to write ppm file") !=
+                                     std::string::npos,
+                                 id + ": page write failure diagnostic changed");
+                     }});
+    cases.push_back({"0533_encode_single_page_ppm_write_failure",
+                     "Encoding reports failure when the single-page output path is a directory",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0533_encode_single_page_ppm_write_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages_dir = work / "pages";
+                         write_file(payload, "single page write failure");
+                         fs::create_directories(pages_dir / "blocked.ppm");
+                         ProcessResult encoded = run_cli(work,
+                             encode_file_args(payload, pages_dir, "blocked",
+                                              {"--page-width=1000",
+                                               "--page-height=1000"}),
+                             "encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to write ppm file") !=
+                                     std::string::npos,
+                                 id + ": single-page write failure diagnostic changed");
+                     }});
+    cases.push_back({"0526_encode_page_directory_preparation_failure",
+                     "Encoding reports failure when the output directory parent is a file",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0526_encode_page_directory_preparation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages_path = work / "pages";
+                         generate_bytes(work, payload, 10000u, 215u, "payload");
+                         write_file(pages_path, "blocked");
+                         ProcessResult encoded = run_cli(work,
+                             encode_file_args(payload, pages_path, "page",
+                                              {"--page-width=180", "--page-height=180"}),
+                             "encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to prepare output directories") !=
+                                     std::string::npos,
+                                 id + ": output-directory preparation diagnostic changed");
+                     }});
+    cases.push_back({"0534_encode_single_page_directory_preparation_failure",
+                     "Single-page encoding reports an output-directory preparation failure",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0534_encode_single_page_directory_preparation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages_path = work / "pages";
+                         write_file(payload, "single page payload");
+                         write_file(pages_path, "blocked");
+                         ProcessResult encoded = run_cli(work,
+                             encode_file_args(payload, pages_path, "page", {}),
+                             "encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to prepare output directories") !=
+                                     std::string::npos,
+                                 id + ": single-page directory diagnostic changed");
+                         require(encoded.err.find("encode: failed to write ppm file") ==
+                                     std::string::npos,
+                                 id + ": encoding continued after the directory failure");
+                     }});
+    cases.push_back({"0527_encode_page_output_path_allocation_failure",
+                     "Encoding reports a page output-path allocation failure",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0527_encode_page_output_path_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 8192u, 314u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=page",
+                                 "--page-width=320",
+                                 "--page-height=320"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry :
+                              fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count > 1u,
+                                 id + ": control encode did not produce multiple pages");
+                         const std::string page_name = "page_page_0001.ppm";
+                         usize output_path_size = pages.string().size() + 1u +
+                                                  page_name.size() + 1u;
+                         usize output_path_capacity = 64u;
+                         while (output_path_capacity < output_path_size) {
+                             output_path_capacity *= 2u;
+                         }
+                         std::vector<usize> output_path_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == output_path_capacity) {
+                                 output_path_allocations.push_back(i);
+                             }
+                         }
+                         require(!output_path_allocations.empty(),
+                                 id + ": output-path allocation was not recorded");
+                         fs::remove_all(pages);
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool path_failure_reported = false;
+                         for (usize allocation_index : output_path_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 &&
+                                 failed_size == output_path_capacity &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to prepare output path") !=
+                                     std::string::npos) {
+                                 path_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         require(path_failure_reported,
+                                 id + ": page output-path failure was not reported");
+                     }});
+    cases.push_back({"0535_encode_single_page_output_path_allocation_failure",
+                     "Single-page encoding reports failure when its output path cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0535_encode_single_page_output_path_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         write_file(payload, "single page output path failure");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=single",
+                                 "--page-width=1000",
+                                 "--page-height=1000"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry :
+                              fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count == 1u,
+                                 id + ": control encode did not produce one page");
+
+                         makocode::ByteBuffer output_name;
+                         makocode::ByteBuffer expected_output_path;
+                         require(build_page_filename(output_name, "single", 1u, 1u) &&
+                                     join_output_path(pages.string().c_str(),
+                                                      (const char*)output_name.data,
+                                                      expected_output_path),
+                                 id + ": could not calculate expected output path");
+                         usize output_path_capacity = expected_output_path.capacity;
+                         std::vector<usize> matching_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == output_path_capacity) {
+                                 matching_allocations.push_back(i);
+                             }
+                         }
+                         require(!matching_allocations.empty(),
+                                 id + ": output-path allocation was not recorded");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool path_failure_reported = false;
+                         for (usize allocation_index : matching_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             int saved_stdout = dup(STDOUT_FILENO);
+                             int discard_fd = open("/dev/null", O_WRONLY);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0 &&
+                                         saved_stdout >= 0 && discard_fd >= 0,
+                                     id + ": could not open output capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0 &&
+                                         dup2(discard_fd, STDOUT_FILENO) >= 0,
+                                     id + ": could not redirect output");
+                             close(diagnostic_fd);
+                             close(discard_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             fflush(stdout);
+                             int restore_stderr = dup2(saved_stderr, STDERR_FILENO);
+                             int restore_stdout = dup2(saved_stdout, STDOUT_FILENO);
+                             close(saved_stderr);
+                             close(saved_stdout);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_stderr >= 0 && restore_stdout >= 0,
+                                     id + ": could not restore output");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (failed_status == 1 &&
+                                 failed_size == output_path_capacity &&
+                                 diagnostic.find("encode: failed to prepare output path") !=
+                                     std::string::npos &&
+                                 diagnostic.find("encode: failed to prepare output directories") ==
+                                     std::string::npos &&
+                                 diagnostic.find("encode: failed to write ppm file") ==
+                                     std::string::npos) {
+                                 path_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         require(path_failure_reported,
+                                 id + ": single-page output-path failure was not reported");
+                     }});
+    cases.push_back({"0528_encode_page_filename_allocation_failure",
+                     "Encoding reports failure when a page filename cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0528_encode_page_filename_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 8192u, 315u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=page",
+                                 "--page-width=320",
+                                 "--page-height=320"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry :
+                              fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count > 1u,
+                                 id + ": control encode did not produce multiple pages");
+
+                         std::vector<usize> filename_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == 64u) {
+                                 filename_allocations.push_back(i);
+                             }
+                         }
+                         require(!filename_allocations.empty(),
+                                 id + ": filename allocations were not recorded");
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool filename_failure_reported = false;
+                         for (usize allocation_index : filename_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 && failed_size == 64u &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to build filename") !=
+                                     std::string::npos) {
+                                 filename_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         require(filename_failure_reported,
+                                 id + ": page filename failure was not reported");
+                     }});
+    cases.push_back({"0529_encode_fiducial_grid_allocation_failure",
+                     "Encoding reports failure when fiducial insertion cannot allocate page pixels",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0529_encode_fiducial_grid_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 8192u, 316u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=page",
+                                 "--page-width=320",
+                                 "--page-height=320"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         const usize page_pixel_bytes = 524288u;
+                         std::vector<usize> pixel_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == page_pixel_bytes) {
+                                 pixel_allocations.push_back(i);
+                             }
+                         }
+                         require(!pixel_allocations.empty(),
+                                 id + ": fiducial pixel allocation was not recorded");
+
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool fiducial_failure_reported = false;
+                         for (usize allocation_index : pixel_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 && failed_size == page_pixel_bytes &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to embed fiducial grid") !=
+                                     std::string::npos) {
+                                 fiducial_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         require(fiducial_failure_reported,
+                                 id + ": fiducial grid allocation failure was not reported");
+                     }});
+    cases.push_back({"0536_encode_single_page_filename_allocation_failure",
+                     "Single-page encoding reports failure when its output filename cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0536_encode_single_page_filename_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 128u, 317u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=single",
+                                 "--page-width=1000",
+                                 "--page-height=1000"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry :
+                              fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count == 1u,
+                                 id + ": control encode did not produce one page");
+
+                         std::vector<usize> filename_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == 64u) {
+                                 filename_allocations.push_back(i);
+                             }
+                         }
+                         require(!filename_allocations.empty(),
+                                 id + ": filename allocations were not recorded");
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool filename_failure_reported = false;
+                         for (usize allocation_index : filename_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 && failed_size == 64u &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to build output filename") !=
+                                     std::string::npos) {
+                                 filename_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(filename_failure_reported,
+                                 id + ": output filename failure was not reported");
+                     }});
+    cases.push_back({"0537_encode_single_page_fiducial_grid_allocation_failure",
+                     "Single-page encoding reports failure when fiducial insertion cannot allocate page pixels",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0537_encode_single_page_fiducial_grid_allocation_failure";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 128u, 318u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + pages.string(),
+                                 "--prefix=single",
+                                 "--page-width=1000",
+                                 "--page-height=1000"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         usize page_count = 0u;
+                         for (const fs::directory_entry& entry :
+                              fs::directory_iterator(pages)) {
+                             if (entry.path().extension() == ".ppm") ++page_count;
+                         }
+                         require(page_count == 1u,
+                                 id + ": control encode did not produce one page");
+
+                         const usize page_pixel_bytes = 4194304u;
+                         std::vector<usize> pixel_allocations;
+                         for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+                             if (platform_allocation_sizes[i] == page_pixel_bytes) {
+                                 pixel_allocations.push_back(i);
+                             }
+                         }
+                         require(!pixel_allocations.empty(),
+                                 id + ": fiducial pixel allocation was not recorded");
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         bool fiducial_failure_reported = false;
+                         for (usize allocation_index : pixel_allocations) {
+                             fs::remove_all(pages);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC,
+                                                      0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             if (failed_status == 1 && failed_size == page_pixel_bytes &&
+                                 read_file(diagnostic_path).find(
+                                     "encode: failed to embed fiducial grid") !=
+                                     std::string::npos) {
+                                 fiducial_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(fiducial_failure_reported,
+                                 id + ": fiducial grid allocation failure was not reported");
+                     }});
     cases.push_back({"0457_named_palette_rejects_truncated_label_prefix","Named palette decoder bounds reads to the supplied token length",[](const fs::path&){
         char* token = static_cast<char*>(std::malloc(1u));
         require(token != nullptr, "Could not allocate the short palette token");
@@ -14922,6 +16676,412 @@ static std::vector<TestCase> build_cases() {
                     std::memcmp(decoded, source, sizeof(source)) == 0,
                 id + ": decoder did not mark the completed dictionary history");
     }});
+    cases.push_back({"0551_fill_pages_rejects_insufficient_capacity",
+                     "Encoding rejects a fill-pages target smaller than the payload",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0551_fill_pages_rejects_insufficient_capacity";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         std::string bytes(65536u, '\0');
+                         u32 state = 0x1f123bb5u;
+                         for (usize i = 0u; i < bytes.size(); ++i) {
+                             state ^= state << 13u;
+                             state ^= state >> 17u;
+                             state ^= state << 5u;
+                             bytes[i] = static_cast<char>(state & 0xffu);
+                         }
+                         write_file(payload, bytes);
+                         auto encoded = run_cli(
+                             work,
+                             {"encode", "--input=" + payload.string(),
+                              "--output-dir=" + output.string(),
+                              "--prefix=small", "--page-width=320",
+                              "--page-height=320", "--ecc=fill",
+                              "--fill-pages=1"},
+                             id + "_encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: unable to determine --fill-pages capacity") !=
+                                     std::string::npos,
+                                 id + ": insufficient fill-page capacity was not reported");
+                         require(ppm_paths(output, "small").empty(),
+                                 id + ": output pages were created after capacity rejection");
+                     }});
+    cases.push_back({"0552_encode_frame_build_failure_propagates",
+                     "Encoding reports failure when frame construction cannot allocate its buffers",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0552_encode_frame_build_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         generate_bytes(work, payload, 256u, 552u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=frame",
+                                 "--page-width=320",
+                                 "--page-height=320",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(minify_allocation_count ==
+                                     platform_allocation_sizes.size() &&
+                                     !platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+
+                         bool frame_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to build frame") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": frame-build failure was not propagated");
+                                 frame_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(frame_failure_reported,
+                                 id + ": could not reach the frame-build failure path");
+                     }});
+    cases.push_back({"0553_encode_build_failure_propagates",
+                     "Encoding reports failure when payload or symbol construction cannot allocate its buffers",
+                     [](const fs::path&) {
+                         const std::string id = "0553_encode_build_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         generate_bytes(work, payload, 256u, 553u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=build",
+                                 "--page-width=320",
+                                 "--page-height=320",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(minify_allocation_count ==
+                                     platform_allocation_sizes.size() &&
+                                     !platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+
+                         bool build_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: build failed") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": encoder build failure was not propagated");
+                                 build_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(build_failure_reported,
+                                 id + ": could not reach the encoder build failure path");
+                     }});
+    cases.push_back({"0554_encode_set_payload_failure_propagates",
+                     "Encoding reports failure when the payload buffer cannot be allocated",
+                     [](const fs::path&) {
+                         const std::string id = "0554_encode_set_payload_failure_propagates";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         fs::path diagnostic_path = work / "encode.stderr";
+                         generate_bytes(work, payload, 256u, 554u, "payload");
+                         auto encode = [&]() {
+                             std::vector<std::string> args = {
+                                 "--input=" + payload.string(),
+                                 "--output-dir=" + output.string(),
+                                 "--prefix=set-payload",
+                                 "--page-width=320",
+                                 "--page-height=320",
+                                 "--no-fiducials"};
+                             std::vector<char*> argv;
+                             argv.reserve(args.size());
+                             for (std::string& arg : args) argv.push_back(arg.data());
+                             return command_encode(static_cast<int>(argv.size()),
+                                                   argv.data());
+                         };
+
+                         platform_allocation_sizes.clear();
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = true;
+                         int control_status = encode();
+                         record_platform_allocation_sizes = false;
+                         require(control_status == 0,
+                                 id + ": control encode failed");
+                         require(minify_allocation_count ==
+                                     platform_allocation_sizes.size() &&
+                                     !platform_allocation_sizes.empty(),
+                                 id + ": encoder allocations were not recorded");
+
+                         bool set_payload_failure_reported = false;
+                         for (usize allocation_index = 0u;
+                              allocation_index < platform_allocation_sizes.size();
+                              ++allocation_index) {
+                             fs::remove_all(output);
+                             minify_allocation_count = 0ul;
+                             minify_allocation_failure_size = 0ul;
+                             minify_allocation_failure_at =
+                                 static_cast<unsigned long>(allocation_index + 1u);
+                             int saved_stderr = dup(STDERR_FILENO);
+                             int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                             require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                     id + ": could not open diagnostic capture");
+                             bool previous_quiet = makocode_test_quiet_stderr;
+                             makocode_test_quiet_stderr = false;
+                             require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                     id + ": could not redirect diagnostics");
+                             close(diagnostic_fd);
+                             int failed_status = encode();
+                             fflush(stderr);
+                             int restore_status = dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stderr);
+                             makocode_test_quiet_stderr = previous_quiet;
+                             unsigned long failed_size = minify_allocation_failure_size;
+                             minify_allocation_failure_at = 0ul;
+                             require(restore_status >= 0,
+                                     id + ": could not restore diagnostics");
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (diagnostic.find("encode: failed to set payload") !=
+                                 std::string::npos) {
+                                 require(failed_status == 1 && failed_size != 0ul,
+                                         id + ": set-payload failure was not propagated");
+                                 set_payload_failure_reported = true;
+                                 break;
+                             }
+                         }
+                         minify_allocation_failure_at = 0ul;
+                         record_platform_allocation_sizes = false;
+                         require(set_payload_failure_reported,
+                                 id + ": could not reach the set-payload failure path");
+                     }});
+    cases.push_back({"0560_hidden_capacity_rejects_footer_growth",
+                     "Hidden-capacity sizing rejects a footer that outgrows short pages",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0560_hidden_capacity_rejects_footer_growth";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         generate_bytes(work, payload, 4096u,
+                                        case_seed("payload/" + id), "payload");
+                         std::string footer;
+                         for (u32 i = 0u; i < 16u; ++i) {
+                             footer += "%totalpages";
+                         }
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=" + payload.string(),
+                              "--output-dir=" + output.string(), "--prefix=hidden",
+                              "--page-width=100", "--page-height=16", "--no-fiducials",
+                              "--password-cli=visible password",
+                              "--random-data=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
+                              "a1b2c3d4a1b2c3d4a1b2c3d4",
+                              "--hidden=0.5", "--footer", footer},
+                             "encode", {},
+                             {{"MAKOCODE_TEST_SEED",
+                               std::to_string(case_seed("crypto/" + id))}},
+                             3000ul);
+                         require(!encoded.timed_out,
+                                 id + ": hidden sizing did not reject the overflowing footer promptly");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to construct protected data section") !=
+                                     std::string::npos,
+                                 id + ": overflowing page-count footer was not rejected during capacity sizing");
+                         require(ppm_paths(output, "hidden").empty(),
+                                 id + ": output pages were created after capacity rejection");
+                     }});
+    cases.push_back({"0561_hidden_fill_rejects_no_residual_capacity",
+                     "Hidden fill rejects a visible volume that leaves no hidden capacity",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0561_hidden_fill_rejects_no_residual_capacity";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         generate_bytes(work, payload, 4096u,
+                                        case_seed("payload/" + id), "payload");
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=" + payload.string(),
+                              "--output-dir=" + output.string(), "--prefix=hidden",
+                              "--page-width=100", "--page-height=100", "--no-fiducials",
+                              "--password-cli=visible password",
+                              "--random-data=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
+                              "a1b2c3d4a1b2c3d4a1b2c3d4",
+                              "--hidden=fill", "--ecc=0.5", "--fill-pages=1"},
+                             "encode", {},
+                             {{"MAKOCODE_TEST_SEED",
+                               std::to_string(case_seed("crypto/" + id))}},
+                             3000ul);
+                         require(!encoded.timed_out,
+                                 id + ": capacity rejection did not complete promptly");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to construct protected data section") !=
+                                     std::string::npos,
+                                 id + ": missing hidden-capacity rejection diagnostic");
+                         require(ppm_paths(output, "hidden").empty(),
+                                 id + ": pages were created after capacity rejection");
+                     }});
+    cases.push_back({"0562_hidden_fill_rejects_unlayoutable_footer",
+                     "Hidden fill rejects a footer that cannot fit on the requested page",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0562_hidden_fill_rejects_unlayoutable_footer";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path hidden_payload = work / "hidden.bin";
+                         fs::path output = work / "pages";
+                         generate_bytes(work, payload, 4096u,
+                                        case_seed("payload/" + id), "payload");
+                         generate_bytes(work, hidden_payload, 128u,
+                                        case_seed("hidden/" + id), "hidden");
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=" + payload.string(),
+                              "--output-dir=" + output.string(), "--prefix=hidden",
+                              "--page-width=100", "--page-height=1", "--no-fiducials",
+                              "--password-cli=visible password",
+                              "--hidden-input=" + hidden_payload.string(),
+                              "--hidden-password-cli=hidden password",
+                              "--random-data=a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"
+                              "a1b2c3d4a1b2c3d4a1b2c3d4",
+                              "--hidden=fill", "--footer=X"},
+                             "encode", {},
+                             {{"MAKOCODE_TEST_SEED",
+                               std::to_string(case_seed("crypto/" + id))}},
+                             3000ul);
+                         require(!encoded.timed_out,
+                                 id + ": unlayoutable footer rejection did not complete promptly");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to construct protected data section") !=
+                                     std::string::npos,
+                                 id + ": hidden fill did not reject the unlayoutable footer during capacity sizing");
+                         require(encoded.err.find(
+                                     "encode: hidden payload exceeds the --hidden capacity") ==
+                                     std::string::npos,
+                                 id + ": failure was deferred to the hidden-payload capacity check");
+                         require(ppm_paths(output, "hidden").empty(),
+                                 id + ": output pages were created after capacity rejection");
+                     }});
+    cases.push_back({"0563_auto_dimensions_reject_unusable_palette",
+                     "Automatic page fitting rejects a palette that cannot encode metadata",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0563_auto_dimensions_reject_unusable_palette";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "fit failure");
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=" + payload.string(),
+                              "--output-dir=" + output.string(), "--prefix=reject",
+                              "--palette=Black #010101"},
+                             "encode");
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: failed to fit automatic page dimensions") !=
+                                     std::string::npos,
+                                 id + ": unusable palette did not fail during automatic dimension fitting");
+                         require(ppm_paths(output, "reject").empty(),
+                                 id + ": output pages were created after fitting rejection");
+                     }});
     return cases;
 }
 
@@ -15007,6 +17167,23 @@ int main(int argc, char** argv) {
         char* args[]={source_path,width_option,width_value,height_option,height_value};
         return command_minify(5,args)==1?0:1;
     }
+    if (argc >= 2 && std::strcmp(argv[1], "--encode-filler-random-failure") == 0) {
+        struct rlimit saved_limit = {};
+        if (getrlimit(RLIMIT_NOFILE, &saved_limit) != 0 || saved_limit.rlim_max < 3u) {
+            return 2;
+        }
+        struct rlimit restricted_limit = saved_limit;
+        restricted_limit.rlim_cur = 3u;
+        if (setrlimit(RLIMIT_NOFILE, &restricted_limit) != 0) return 2;
+        char ecc_option[] = "--ecc=fill";
+        char fill_option[] = "--fill-pages=1";
+        char width_option[] = "--page-width=320";
+        char height_option[] = "--page-height=320";
+        char* args[] = {ecc_option, fill_option, width_option, height_option};
+        int status = command_encode(4, args);
+        if (setrlimit(RLIMIT_NOFILE, &saved_limit) != 0) return 2;
+        return status == 1 ? 0 : 1;
+    }
     test_executable() = fs::canonical(fs::path(argv[0]));
     repo_root() = test_executable().parent_path();
     while (!repo_root().empty() && !fs::exists(repo_root() / "src" / "makocode.cpp")) {
@@ -15090,6 +17267,23 @@ int main(int argc, char** argv) {
                        test.id == "0191_normalize_store_path_scratch_allocation_failure" ||
                        test.id == "0229_render_rejects_header_allocation_failure" ||
                        test.id == "0231_render_rejects_reservation_mask_allocation_failure" ||
+                       test.id == "0523_encode_summary_filename_allocation_failure" ||
+                       test.id == "0532_encode_footer_text_failure_propagates" ||
+                       test.id == "0527_encode_page_output_path_allocation_failure" ||
+                       test.id == "0535_encode_single_page_output_path_allocation_failure" ||
+                       test.id == "0528_encode_page_filename_allocation_failure" ||
+                       test.id == "0529_encode_fiducial_grid_allocation_failure" ||
+                       test.id == "0531_encode_page_format_failure_propagates" ||
+                       test.id == "0545_encode_overlay_page_assignment_allocation_failure" ||
+                       test.id == "0547_encode_metadata_page_selection_allocation_failure" ||
+                       test.id == "0538_encode_single_page_format_failure_propagates" ||
+                       test.id == "0539_encode_single_page_footer_text_failure_propagates" ||
+                       test.id == "0550_encode_page_filler_buffer_allocation_failure" ||
+                       test.id == "0552_encode_frame_build_failure_propagates" ||
+                       test.id == "0553_encode_build_failure_propagates" ||
+                       test.id == "0554_encode_set_payload_failure_propagates" ||
+                       test.id == "0536_encode_single_page_filename_allocation_failure" ||
+                       test.id == "0537_encode_single_page_fiducial_grid_allocation_failure" ||
                        test.id == "0023_gray_rotate_seeded" ||
                        test.id == "0043_header_copy_corruption" ||
                        test.id == "0313_palette_recovery_skips_duplicate_candidate" ||

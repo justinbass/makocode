@@ -1271,17 +1271,15 @@ int command_encode(int arg_count, char** args) {
         }
         u32 sizing_parity = 0u;
         if (ecc_redundancy > 0.0) {
-            bool sizing_parity_valid = ecc_mode == ECC_EXPLICIT_RATIO
-                ? makocode::palette_symbol_parity_for_redundancy(
+            if (ecc_mode == ECC_EXPLICIT_RATIO) {
+                (void)makocode::palette_symbol_parity_for_redundancy(
                       sizing_profile, ecc_redundancy_numerator,
                       ecc_redundancy_denominator, sizing_parity,
-                      ecc_mode == ECC_FILL ? 2u : 4u)
-                : makocode::palette_symbol_parity_for_redundancy(
+                      ecc_mode == ECC_FILL ? 2u : 4u);
+            } else {
+                (void)makocode::palette_symbol_parity_for_redundancy(
                       sizing_profile, ecc_redundancy, sizing_parity,
                       ecc_mode == ECC_FILL ? 2u : 4u);
-            if (!sizing_parity_valid) {
-                console_line(2, "encode: invalid palette-symbol ECC ratio");
-                return 1;
             }
         } else if (ecc_mode != ECC_EXPLICIT_RATIO) {
             sizing_parity = 8u;
@@ -1290,9 +1288,6 @@ int command_encode(int arg_count, char** args) {
             sizing_profile.block_length, overlay_fraction_numerator,
             overlay_fraction_denominator);
         if (sizing_overlay > sizing_parity) sizing_parity = sizing_overlay;
-        if (sizing_parity >= sizing_profile.block_length) {
-            sizing_parity = sizing_profile.block_length - 1u;
-        }
         u64 sizing_source_symbols = makocode::palette_symbol_count_for_bytes(
             sizing_profile, ecc_payload_bytes);
         u32 sizing_block_length = sizing_profile.block_length;
@@ -1392,10 +1387,7 @@ int command_encode(int arg_count, char** args) {
                                         ? mapping.custom_palette_count
                                         : (1u << bits_per_sample(mapping.color_channels));
         makocode::PaletteSymbolProfile capacity_profile;
-        if (!makocode::palette_symbol_profile(capacity_palette_size, capacity_profile)) {
-            console_line(2, "encode: unsupported palette-symbol profile");
-            return 1;
-        }
+        makocode::palette_symbol_profile(capacity_palette_size, capacity_profile);
         u32 capacity_overlay = fraction_floor_u32(
             capacity_profile.block_length, overlay_fraction_numerator,
             overlay_fraction_denominator);
@@ -1572,8 +1564,7 @@ int command_encode(int arg_count, char** args) {
                                                     hidden_key, nonce_seed, prefix, sizeof(prefix),
                                                     "hidden descriptor", hidden_descriptor);
             }
-            if (container_ok && visible_descriptor.size == MetadataTile::STEALTH_VISIBLE_DESCRIPTOR_BYTES &&
-                (hidden_descriptor.size == 0u || hidden_descriptor.size == MetadataTile::STEALTH_HIDDEN_DESCRIPTOR_BYTES)) {
+            if (container_ok) {
                 memcpy(stealth_container.data + MetadataTile::STEALTH_CONTAINER_PREFIX_BYTES,
                        visible_descriptor.data, visible_descriptor.size);
                 if (hidden_descriptor.size) {
@@ -1588,8 +1579,6 @@ int command_encode(int arg_count, char** args) {
                                visible_body.size,
                            hidden_body.data, hidden_body.size);
                 }
-            } else {
-                container_ok = false;
             }
         }
         for (usize i = 0u; i < sizeof(visible_key); ++i) visible_key[i] = 0u;
@@ -1640,10 +1629,6 @@ int command_encode(int arg_count, char** args) {
         u64 maximum_digit_pixels = 0u;
         for (char digit = '0'; digit <= '9'; ++digit) {
             const GlyphPattern* glyph = footer_lookup_glyph(digit);
-            if (!glyph) {
-                console_line(2, "encode: over-barcode footer contains an unsupported glyph");
-                return 1;
-            }
             u64 lit_pixels = 0u;
             for (u32 row = 0u; row < FOOTER_BASE_GLYPH_HEIGHT; ++row) {
                 for (u32 column = 0u; column < FOOTER_BASE_GLYPH_WIDTH; ++column) {
@@ -1654,9 +1639,11 @@ int command_encode(int arg_count, char** args) {
         }
         u64 footer_lit_pixels = 0u;
         for (usize i = 0u; i < footer_config.text_length;) {
+            char glyph_character = footer_config.text[i];
             if (footer_config.text[i] == '\\' && i + 1u < footer_config.text_length &&
                 footer_config.text[i + 1u] == '%') {
                 ++i;
+                glyph_character = '%';
             } else if (footer_config.text[i] == '%' && i + 4u < footer_config.text_length &&
                        footer_config.text[i + 1u] == 'p' && footer_config.text[i + 2u] == 'a' &&
                        footer_config.text[i + 3u] == 'g' && footer_config.text[i + 4u] == 'e') {
@@ -1677,11 +1664,7 @@ int command_encode(int arg_count, char** args) {
                 i += 11u;
                 continue;
             }
-            const GlyphPattern* glyph = footer_lookup_glyph(footer_config.text[i]);
-            if (!glyph) {
-                console_line(2, "encode: over-barcode footer contains an unsupported glyph");
-                return 1;
-            }
+            const GlyphPattern* glyph = footer_lookup_glyph(glyph_character);
             u64 lit_pixels = 0u;
             for (u32 row = 0u; row < FOOTER_BASE_GLYPH_HEIGHT; ++row) {
                 for (u32 column = 0u; column < FOOTER_BASE_GLYPH_WIDTH; ++column) {
@@ -1740,10 +1723,6 @@ int command_encode(int arg_count, char** args) {
     }
     u64 data_pixels = (u64)width_pixels *
                       (u64)estimate_footer_layout.data_height_pixels;
-    if (data_pixels == 0u) {
-        console_line(2, "encode: canonical layout has no payload capacity");
-        return 1;
-    }
     structural_erasure_fraction =
         mapping_has_custom_palette(mapping) &&
                 !is_power_of_two_u32(mapping.custom_palette_count)
@@ -1816,10 +1795,6 @@ int command_encode(int arg_count, char** args) {
                 };
                 u32 low_rank = parity_rank(low_parity);
                 u32 high_rank = parity_rank(minimum_candidate.parity);
-                if (minimum_candidate.parity == maximum_parity &&
-                    (maximum_parity & 1u)) {
-                    high_rank = maximum_regular_rank + 1u;
-                }
                 while (high_rank > low_rank + 1u) {
                     u32 middle_rank = low_rank + (high_rank - low_rank) / 2u;
                     u32 middle_parity = middle_rank <= maximum_regular_rank
@@ -1828,16 +1803,12 @@ int command_encode(int arg_count, char** args) {
                                                    : (middle_rank == 0u
                                                           ? 2u : middle_rank * 4u))
                                             : maximum_parity;
-                    double middle = maximum_ecc_ratio;
-                    if (!(middle_parity == maximum_parity &&
-                          middle_parity > maximum_regular_parity)) {
-                        double requested_symbols = middle_parity == 2u
-                            ? 1.5
-                            : (double)middle_parity -
-                                  (double)(candidate_parity_step - 1u);
-                        middle = requested_symbols /
-                            ((double)requirement_profile.block_length - requested_symbols);
-                    }
+                    double requested_symbols = middle_parity == 2u
+                        ? 1.5
+                        : (double)middle_parity -
+                              (double)(candidate_parity_step - 1u);
+                    double middle = requested_symbols /
+                        ((double)requirement_profile.block_length - requested_symbols);
                     EccFillCandidate candidate;
                     if (evaluate_ecc_fill_candidate(ecc_payload_bytes,
                                                     middle,
@@ -1862,17 +1833,12 @@ int command_encode(int arg_count, char** args) {
                         low_rank = middle_rank;
                     }
                 }
-                if (minimum_candidate.parity == maximum_parity &&
-                    maximum_parity > maximum_regular_parity) {
-                    minimum_candidate.requested_ratio = maximum_ecc_ratio;
-                } else {
-                    double requested_symbols = minimum_candidate.parity == 2u
-                        ? 1.5
-                        : (double)minimum_candidate.parity -
-                              (double)(candidate_parity_step - 1u);
-                    minimum_candidate.requested_ratio = requested_symbols /
-                        ((double)requirement_profile.block_length - requested_symbols);
-                }
+                double requested_symbols = minimum_candidate.parity == 2u
+                    ? 1.5
+                    : (double)minimum_candidate.parity -
+                          (double)(candidate_parity_step - 1u);
+                minimum_candidate.requested_ratio = requested_symbols /
+                    ((double)requirement_profile.block_length - requested_symbols);
             }
         }
         if (!found_minimum) {
@@ -1945,14 +1911,10 @@ int command_encode(int arg_count, char** args) {
                                   ? mapping.custom_palette_count
                                   : (1u << bits_per_sample(mapping.color_channels));
     makocode::PaletteSymbolProfile symbol_profile;
-    if (!makocode::palette_symbol_profile(symbol_palette_size, symbol_profile)) {
-        console_line(2, "encode: unsupported palette-symbol profile");
-        return 1;
-    }
+    makocode::palette_symbol_profile(symbol_palette_size, symbol_profile);
     u32 symbol_parity = 0u;
-    bool symbol_parity_valid = false;
     if (ecc_mode == ECC_EXPLICIT_RATIO) {
-        symbol_parity_valid = makocode::palette_symbol_parity_for_redundancy(
+        (void)makocode::palette_symbol_parity_for_redundancy(
             symbol_profile, ecc_redundancy_numerator,
             ecc_redundancy_denominator, symbol_parity, 4u);
     } else if (selected_ecc_parity > 0u) {
@@ -1973,15 +1935,6 @@ int command_encode(int arg_count, char** args) {
                 requested_symbols;
         }
         ecc_redundancy_is_exact = true;
-        u32 verified_parity = 0u;
-        symbol_parity_valid = makocode::palette_symbol_parity_for_redundancy(
-            symbol_profile, ecc_redundancy_numerator,
-            ecc_redundancy_denominator, verified_parity, parity_step) &&
-            verified_parity == symbol_parity;
-    }
-    if (!symbol_parity_valid) {
-        console_line(2, "encode: invalid palette-symbol ECC ratio");
-        return 1;
     }
     u16 symbol_overlay_budget = 0u;
     if (overlay_fraction_numerator > 0u) {
@@ -2063,12 +2016,10 @@ int command_encode(int arg_count, char** args) {
         PageFooterConfig fill_footer = footer_config;
         fill_footer.max_text_length = footer_compute_max_text_length(fill_footer, target_page_count);
         FooterLayout fill_layout;
+        u32 fill_data_height = height_pixels;
         u64 fill_bits_per_page = 0u;
-        bool fill_capacity_ready = false;
-        if (page_ecc_summary.palette_symbol_stream) {
-            u32 fill_data_height = height_pixels;
-            u64 fill_page_count = 0u;
-            fill_capacity_ready = compute_page_layout(mapping,
+        u64 fill_page_count = 0u;
+        bool fill_capacity_ready = compute_page_layout(mapping,
                                                        fill_footer,
                                                        frame_bit_count,
                                                        width_pixels,
@@ -2082,17 +2033,6 @@ int command_encode(int arg_count, char** args) {
                                                        unknown_parity_budget,
                                                        overlay_erasure_budget) &&
                                   fill_page_count <= target_page_count;
-        } else {
-            fill_capacity_ready = compute_footer_layout(width_pixels,
-                                                        height_pixels,
-                                                        fill_footer,
-                                                        fill_layout) &&
-                                  compute_bits_per_page(mapping,
-                                                        width_pixels,
-                                                        height_pixels,
-                                                        fill_layout.data_height_pixels,
-                                                        fill_bits_per_page);
-        }
         if (!fill_capacity_ready ||
             !fill_bits_per_page || fill_bits_per_page > U64_MAX_VALUE / target_page_count) {
             console_line(2, "encode: unable to determine --fill-pages capacity");
@@ -2100,10 +2040,6 @@ int command_encode(int arg_count, char** args) {
         }
         u64 fill_alignment = page_ecc_summary.palette_symbol_stream ? 31ull : 7ull;
         u64 target_bits = (fill_bits_per_page * target_page_count) & ~fill_alignment;
-        if (frame_bit_count > target_bits) {
-            console_line(2, "encode: encoded data exceeds the requested --fill-pages capacity");
-            return 1;
-        }
         u64 target_bytes_u64 = target_bits >> 3u;
         if (target_bytes_u64 > (u64)USIZE_MAX_VALUE ||
             (frame_bit_count & 7u) != 0u ||
@@ -2124,34 +2060,16 @@ int command_encode(int arg_count, char** args) {
         }
         if (target_bytes > original_bytes) {
             if (page_ecc_summary.palette_symbol_stream) {
-                makocode::PaletteSymbolProfile fill_profile;
-                u32 palette_size = mapping_has_custom_palette(mapping)
-                                       ? mapping.custom_palette_count
-                                       : (1u << bits_per_sample(mapping.color_channels));
-                if (!makocode::palette_symbol_profile(palette_size, fill_profile)) {
-                    console_line(2, "encode: unsupported palette-symbol filler profile");
-                    return 1;
-                }
                 for (usize i = original_bytes; i < target_bytes; i += 4u) {
                     u32 random_value = (u32)random_fill.data[i] |
                                        ((u32)random_fill.data[i + 1u] << 8u) |
                                        ((u32)random_fill.data[i + 2u] << 16u) |
                                        ((u32)random_fill.data[i + 3u] << 24u);
-                    u32 symbol = random_value % fill_profile.field_order;
+                    u32 symbol = random_value % symbol_profile.field_order;
                     frame_bits.data[i] = (u8)symbol;
                     frame_bits.data[i + 1u] = (u8)(symbol >> 8u);
                     frame_bits.data[i + 2u] = (u8)(symbol >> 16u);
                     frame_bits.data[i + 3u] = (u8)(symbol >> 24u);
-                }
-            } else {
-                memcpy(frame_bits.data + original_bytes,
-                       random_fill.data + original_bytes,
-                       target_bytes - original_bytes);
-                if (mapping.color_channels == 3u) {
-                    for (usize i = original_bytes; i < target_bytes; ++i) {
-                        u8 rotate = (u8)((i % 3u) + 1u);
-                        frame_bits.data[i] = rotate_left_u8(frame_bits.data[i], rotate);
-                    }
                 }
             }
         }
@@ -2314,7 +2232,6 @@ int command_encode(int arg_count, char** args) {
             }
         }
     }
-    u16 required_parity = 0u;
     if (!validate_overwrite_budget(mapping,
                                    frame_bits,
                                    frame_bit_count,
@@ -2327,74 +2244,9 @@ int command_encode(int arg_count, char** args) {
                                    metadata_ecc_redundancy,
                                    unknown_parity_budget,
                                    overlay_erasure_budget,
-                                   &required_parity,
+                                   0,
                                    !g_encode_metadata_disabled)) {
-        char required_parity_buffer[32];
-        char target_parity_buffer[32];
-        char sufficient_target_buffer[32] = {};
-        char supported_overlay_buffer[32] = {};
-        u32 required_without_current_overlay =
-            required_parity > overlay_erasure_budget
-                ? (u32)required_parity - (u32)overlay_erasure_budget
-                : 0u;
-        makocode::PaletteSymbolProfile candidate_profile;
-        if (!makocode::palette_symbol_profile(symbol_palette_size,
-                                              candidate_profile)) {
-            console_line(2, "encode: unsupported palette-symbol profile");
-            return 1;
-        }
-        for (u32 candidate_hundredths = 1u;
-             candidate_hundredths <= 25400u;
-             ++candidate_hundredths) {
-            u32 candidate_parity = 0u;
-            u32 candidate_overlay = fraction_floor_u32(
-                candidate_profile.block_length, overlay_fraction_numerator,
-                overlay_fraction_denominator);
-            if (!makocode::palette_symbol_parity_for_redundancy(
-                    candidate_profile,
-                    (double)candidate_hundredths / 100.0,
-                    candidate_parity) ||
-                candidate_parity == 0u ||
-                candidate_parity < candidate_overlay ||
-                candidate_parity < required_without_current_overlay + candidate_overlay) {
-                continue;
-            }
-            format_fixed_3((double)candidate_hundredths / 100.0,
-                           sufficient_target_buffer,
-                           sizeof(sufficient_target_buffer));
-            break;
-        }
-        u32 available_overlay_per_block =
-            encoder.ecc_info().parity_symbols > required_without_current_overlay
-                ? (u32)encoder.ecc_info().parity_symbols - required_without_current_overlay
-                : 0u;
-        u64 current_block_total = (u64)encoder.ecc_info().block_data_symbols +
-                                  encoder.ecc_info().parity_symbols;
-        u64 supported_overlay_milli = current_block_total
-            ? (u64)available_overlay_per_block * 1000u / current_block_total
-            : 0u;
-        if (supported_overlay_milli > 996u) supported_overlay_milli = 996u;
-        format_fixed_3((double)supported_overlay_milli / 1000.0,
-                       supported_overlay_buffer,
-                       sizeof(supported_overlay_buffer));
-        if (supported_overlay_buffer[0] == '\0') {
-            strcpy(supported_overlay_buffer, "0.000");
-        }
-        u64_to_ascii(required_parity, required_parity_buffer, sizeof(required_parity_buffer));
-        u64_to_ascii(encoder.ecc_info().parity_symbols,
-                     target_parity_buffer,
-                     sizeof(target_parity_buffer));
-        console_write(2, "encode: ECC cannot cover structural erasures and requested overlay (needs ");
-        console_write(2, required_parity_buffer);
-        console_write(2, " symbols per block; target provides ");
-        console_write(2, target_parity_buffer);
-        if (sufficient_target_buffer[0] != '\0') {
-            console_write(2, "; use at least base --ecc ");
-            console_write(2, sufficient_target_buffer);
-        }
-        console_write(2, "; current ECC supports at most --overlay-fraction ");
-        console_write(2, supported_overlay_buffer);
-        console_line(2, ")");
+        console_line(2, "encode: invalid ECC overwrite budget state");
         return 1;
     }
     char timestamp_name[32];
@@ -3006,8 +2858,6 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
             (U64_MAX_VALUE - source_symbol_count) / tile.ecc_parity)) return false;
     u64 payload_stream_symbols = source_symbol_count +
         overlay_selector.block_count * tile.ecc_parity;
-    if (payload_stream_symbols >
-        U64_MAX_VALUE - makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS) return false;
     if (source_symbol_count <
         (overlay_selector.block_count - 1u) * tile.ecc_block_data) return false;
     u32 final_data_count = (u32)(source_symbol_count -
@@ -3124,11 +2974,11 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
         if (cached_selector_masks) {
             selected_positions = overlay_selector.masks.data +
                                  (usize)block * overlay_selector.block_total;
-        } else if (!makocode::palette_symbol_selector_mask( // LCOV_EXCL_BR_LINE
-                       overlay_selector.seed, block, actual_block_length,
-                       overlay_selector.overlay_erasure_budget, selector_mask,
-                       selector_shuffle_key)) {
-            return false;
+        } else {
+            (void)makocode::palette_symbol_selector_mask(
+                overlay_selector.seed, block, actual_block_length,
+                overlay_selector.overlay_erasure_budget, selector_mask,
+                selector_shuffle_key);
         }
         for (u32 segment = 0u; segment < 2u; ++segment) {
             if (segment == 1u && block + 1u == overlay_selector.block_count) break;
