@@ -30,6 +30,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <new>
 #include <regex>
 #include <random>
 #include <set>
@@ -56,6 +57,7 @@ unsigned int makocode_test_normalize_path_calls=0u;
 unsigned int makocode_test_normalize_path_fail_at=0u;
 bool makocode_test_force_ecc_minimum_unavailable=false;
 bool makocode_test_force_ecc_fill_unavailable=false;
+bool makocode_test_force_final_page_fit_failure=false;
 uint64_t makocode_test_encode_fill_size_limit=UINT64_MAX;
 static unsigned long minify_4096_allocation_count=0;
 static bool record_platform_allocation_sizes=false;
@@ -77,6 +79,7 @@ extern "C" void makocode_test_free(void* ptr);
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -2364,9 +2367,12 @@ static void cli_output_dir_case() {
     fs::path work = make_work_dir(id);
     fs::path payload = work / "cli_payload.bin";
     write_file(payload, "encode-decode-cli test payload");
-    auto encoded = run_cli(work, encode_file_args(payload, work, "cli_payload", {}), "encode");
+    fs::path pages_dir = work / "pages";
+    auto encoded = run_cli(work, {"encode", "--input=" + payload.filename().string(),
+                                  "--output-dir", pages_dir.string(),
+                                  "--prefix=cli_payload"}, "encode");
     expect_success(encoded, id + " encode");
-    auto pages = ppm_paths(work, "cli_payload");
+    auto pages = ppm_paths(pages_dir, "cli_payload");
     require(!pages.empty(), id + ": encode output missing");
     fs::path decoded = work / "decoded";
     auto result = run_cli(work, decode_file_args(pages, decoded, {}), "decode");
@@ -2693,6 +2699,23 @@ static void interactive_password_case() {
             eof_terminal_restored,
             id + ": terminal EOF did not abort password entry and restore terminal settings");
 
+    std::string hidden_eof(1u, '\x04');
+    ProcessResult hidden_eof_password = run_cli_with_password_prompts(
+        work,
+        {"encode", "--input=visible.bin", "--hidden-input=hidden.bin",
+         "--prefix=hidden-eof", "--password", "--hidden-password", "--hidden=64",
+         "--page-width=1000", "--page-height=1000",
+         "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},
+        {{"Password: ", visible_password},
+         {"Confirm password: ", visible_password},
+         {"Hidden password: ", hidden_eof}});
+    expect_failure(hidden_eof_password, id + " hidden password EOF");
+    require(hidden_eof_password.out.find("password input failed or confirmation did not match") !=
+                std::string::npos &&
+            hidden_eof_password.out.find("encode:") == std::string::npos &&
+            ppm_paths(pages_dir, "hidden-eof").empty(),
+            id + ": hidden password EOF did not abort encode at the prompt");
+
     ProcessResult overlong = run_cli_with_password_prompts(
         work,
         {"encode", "--input=visible.bin", "--prefix=overlong", "--password",
@@ -2974,12 +2997,16 @@ static void metadata_pages_case(){
         const char* name;
         const char* selector;
         std::vector<int> pages;
+        bool separate_value;
         ~Selection() {}
     };
-    const Selection selections[]={{"middle","middle",{2}},{"one","1",{1}},{"range","2-3",{2,3}},{"list","1,3",{1,3}},{"last","last",{3}}};
+    const Selection selections[]={{"middle","middle",{2},true},{"one","1",{1},false},{"range","2-3",{2,3},false},{"list","1,3",{1,3},false},{"last","last",{3},false}};
     for(const auto& selection:selections){
         fs::path out=work/(std::string(selection.name)+"_pages");fs::create_directories(out);
-        auto encoded=run_cli(work,{"encode","--input=payload.bin","--output-dir="+out.string(),std::string("--prefix=")+selection.name,"--page-width=220","--page-height=220","--ecc=3.5",std::string("--metadata-pages=")+selection.selector},std::string("encode_")+selection.name,payload);
+        std::vector<std::string> encode_args={"encode","--input=payload.bin","--output-dir="+out.string(),std::string("--prefix=")+selection.name,"--page-width=220","--page-height=220","--ecc=3.5"};
+        if(selection.separate_value){encode_args.push_back("--metadata-pages");encode_args.push_back(selection.selector);}
+        else encode_args.push_back(std::string("--metadata-pages=")+selection.selector);
+        auto encoded=run_cli(work,encode_args,std::string("encode_")+selection.name,payload);
         expect_success(encoded,id+" encode "+selection.name);auto pages=ppm_paths(out,selection.name);require(pages.size()==3,id+": expected three serialized pages");
         auto decodeargs=std::vector<std::string>{"decode","--decoded-stdout"};decodeargs.insert(decodeargs.end(),pages.begin(),pages.end());
         auto decoded=run_cli(work,decodeargs,std::string("decode_")+selection.name);expect_success(decoded,id+" decode "+selection.name);check_decoded(decoded.out,std::vector<unsigned char>(payload_bytes.begin(),payload_bytes.end()),0,id+" "+selection.name);
@@ -3399,6 +3426,15 @@ static void hidden_volumes_case(){
         {"overlay_fraction_without_ppm","--overlay-fraction and overlay images must be used together",{"--ecc=0.5","--overlay-fraction=0.1"}},
         {"removed_steganography_option","encode: unknown option: --steganography",{"--steganography"}},
         {"overlay_ppm_without_fraction","--overlay-fraction and overlay images must be used together",{"--ecc=0.5","--overlay-ppm="+overlay.string(),"--overlay-pages=all"}},
+        {"overlay_ppm_missing_value","--overlay-ppm requires a PPM path",{"--overlay-ppm"}},
+        {"overlay_ppm_empty_path","--overlay-ppm requires a PPM path",{"--overlay-ppm="}},
+        {"overlay_ppm_separate_value_before_previous_pages","each --overlay-ppm requires a following --overlay-pages",{"--overlay-fraction=0.1","--overlay-ppm",overlay.string(),"--overlay-ppm",overlay.string(),"--overlay-pages=all"}},
+        {"overlay_pages_missing_value","--overlay-pages requires all, page numbers, or ranges",{"--overlay-pages"}},
+        {"overlay_pages_without_ppm","--overlay-pages must follow an --overlay-ppm image",{"--overlay-pages=all"}},
+        {"overlay_ppm_before_previous_pages","each --overlay-ppm requires a following --overlay-pages",{"--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-ppm="+overlay.string(),"--overlay-pages=all"}},
+        {"overlay_pages_invalid_item","invalid --overlay-pages item",{"--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=abc"}},
+        {"overlay_pages_trailing_separator","invalid --overlay-pages item",{"--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=1,"}},
+        {"overlay_pages_empty_list","--overlay-pages requires a non-empty page list",{"--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages="}},
         {"overlay_fraction_too_large","--overlay-fraction must be between 0.0 and less than 1.0",{"--ecc=0.5","--overlay-fraction=1.1","--overlay-ppm="+overlay.string(),"--overlay-pages=all"}},
         {"overlay_without_ecc","overlay requires ECC",{"--ecc=0","--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=all"}},
         {"multipage_overlay_ecc_too_low","multi-page overlays require --ecc of at least 0.5",{"--hidden=fill","--hidden-input=hidden_tree","--hidden-password-cli="+hidden_password,"--password-cli="+visible_password,"--ecc=0.25","--fill-pages=2","--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=all"}},
@@ -3416,7 +3452,11 @@ static void hidden_volumes_case(){
         {"ecc_duplicate","--ecc may be specified only once",{"--ecc=0.5","--ecc=1"}},
         {"overlay_fraction_missing_value","--overlay-fraction requires a fraction",{"--overlay-fraction"}},
         {"overlay_fraction_duplicate","overlay fraction specified multiple times",{"--overlay-fraction=0.1","--overlay-fraction=0.2"}},
+        {"overlay_fraction_duplicate_separate","overlay fraction specified multiple times",{"--overlay-fraction","0.1","--overlay-fraction","0.2"}},
         {"overlay_ignore_without_image","--overlay-ignore-colors requires an overlay image",{"--overlay-ignore-colors=White"}},
+        {"overlay_ignore_missing_value","--overlay-ignore-colors requires a color list",{"--overlay-ignore-colors"}},
+        {"overlay_ignore_empty_attached","--overlay-ignore-colors requires a color list",{"--ecc=0.5","--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=all","--overlay-ignore-colors="}},
+        {"overlay_ignore_duplicate_attached","--overlay-ignore-colors specified multiple times",{"--ecc=0.5","--overlay-fraction=0.1","--overlay-ppm="+overlay.string(),"--overlay-pages=all","--overlay-ignore-colors=White","--overlay-ignore-colors=Black"}},
         {"input_missing_value","--input requires a file path",{"--input"}},
         {"input_empty_separate_value","--input requires a file path",{"--input",""}},
         {"input_empty_attached_value","--input requires a file path",{"--input="}},
@@ -3476,6 +3516,14 @@ static void hidden_volumes_case(){
                          std::vector<std::string>{"--hidden=0.5","--hidden-input="+hidden_fifo.string(),
                                                   "--hidden-password-cli="+hidden_password,
                                                   "--password-cli="+visible_password});
+    std::vector<std::string> too_many_overlay_args{"--overlay-fraction=0.1"};
+    for (unsigned i=0u;i<64u;++i) {
+        too_many_overlay_args.push_back("--overlay-ppm="+overlay.string());
+        too_many_overlay_args.push_back("--overlay-pages=all");
+    }
+    too_many_overlay_args.push_back("--overlay-ppm="+overlay.string());
+    rejects.emplace_back("too_many_overlay_images","too many overlay images (maximum 64)",
+                         too_many_overlay_args);
     for(const auto& reject:rejects){
         fs::path out=work/(std::string(reject.name)+"-rejected");fs::create_directories(out);
         std::vector<std::string> args={"encode","--input=visible.bin","--page-width=1000","--page-height=1000","--output-dir="+out.string(),std::string("--prefix=")+reject.name};
@@ -3490,6 +3538,57 @@ static void hidden_volumes_case(){
         }
         require(matching_files(out,"",".ppm").empty(),id+" rejected encode emitted page "+reject.name);
     }
+    auto empty_output_dir = run_cli(source, {"encode", "--input=visible.bin", "--page-width=1000",
+        "--page-height=1000", "--output-dir=", "--prefix=empty_output_dir"},
+        "output_dir_empty_attached_reject");
+    expect_failure(empty_output_dir, id + " reject empty output directory");
+    require((empty_output_dir.err + empty_output_dir.out).find(
+                "encode: --output-dir requires a non-empty path") != std::string::npos,
+            id + ": empty attached output directory diagnostic changed");
+    require(matching_files(source, "empty_output_dir", ".ppm").empty(),
+            id + ": rejected empty output directory emitted a page");
+    fs::path duplicate_output_dir_first = work / "duplicate_output_dir_first";
+    fs::path duplicate_output_dir_second = work / "duplicate_output_dir_second";
+    fs::create_directories(duplicate_output_dir_first);
+    fs::create_directories(duplicate_output_dir_second);
+    auto duplicate_output_dir = run_cli(source, {"encode", "--input=visible.bin",
+        "--page-width=1000", "--page-height=1000",
+        "--output-dir=" + duplicate_output_dir_first.string(),
+        "--output-dir=" + duplicate_output_dir_second.string(),
+        "--prefix=duplicate_output_dir"}, "output_dir_duplicate_attached_reject");
+    expect_failure(duplicate_output_dir, id + " reject duplicate output directory");
+    require((duplicate_output_dir.err + duplicate_output_dir.out).find(
+                "encode: output directory specified multiple times") != std::string::npos,
+            id + ": duplicate attached output directory diagnostic changed");
+    require(matching_files(duplicate_output_dir_first, "", ".ppm").empty() &&
+                matching_files(duplicate_output_dir_second, "", ".ppm").empty(),
+            id + ": rejected duplicate output directory emitted pages");
+    for (const auto& prefix_case : std::vector<std::pair<std::string, std::string>>{
+             {"prefix_forward_slash", "bad/name"},
+             {"prefix_backslash", "bad\\name"}}) {
+        fs::path out = work / (prefix_case.first + "-rejected");
+        fs::create_directories(out);
+        auto failed = run_cli(source, {"encode", "--input=visible.bin", "--page-width=1000",
+            "--page-height=1000", "--output-dir=" + out.string(), "--prefix=" + prefix_case.second},
+            prefix_case.first + "_reject");
+        expect_failure(failed, id + " reject " + prefix_case.first);
+        std::string output = failed.err + failed.out;
+        require(output.find("--prefix must not contain") != std::string::npos,
+                id + " separator rejection reason mismatch for " + prefix_case.first);
+        require(matching_files(out, "", ".ppm").empty(),
+                id + " rejected encode emitted page " + prefix_case.first);
+    }
+    fs::path empty_prefix_out = work / "prefix_empty_value-rejected";
+    fs::create_directories(empty_prefix_out);
+    auto empty_prefix_failed = run_cli(source, {"encode", "--input=visible.bin", "--page-width=1000",
+        "--page-height=1000", "--output-dir=" + empty_prefix_out.string(), "--prefix="},
+        "prefix_empty_value_reject");
+    expect_failure(empty_prefix_failed, id + " reject prefix_empty_value");
+    std::string empty_prefix_output = empty_prefix_failed.err + empty_prefix_failed.out;
+    require(empty_prefix_output.find("--prefix requires a non-empty value") != std::string::npos,
+            id + " empty prefix rejection reason mismatch");
+    require(matching_files(empty_prefix_out, "", ".ppm").empty(),
+            id + " rejected encode emitted page prefix_empty_value");
     fs::path hidden_directory_failure=source/"hidden_directory_failure";
     fs::create_directories(hidden_directory_failure);write_file(hidden_directory_failure/"item.txt","hidden input");
     auto command_encode_direct=[&](const std::vector<std::string>& options){
@@ -7209,6 +7308,33 @@ static std::vector<TestCase> build_cases() {
         require(!handled,
                 "0221: out-of-range argument index was marked handled");
     }});
+    cases.push_back({"0585_encode_rejects_invalid_fiducial_spacing",
+                     "Encoding propagates an invalid fiducial spacing option",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0585_encode_rejects_invalid_fiducial_spacing";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "invalid fiducial spacing fixture");
+                         fs::create_directories(output);
+                         ProcessResult rejected = run_cli(
+                             work, {"encode", "--input=" + payload.string(),
+                                    "--output-dir=" + output.string(),
+                                    "--fiducial-spacing=1"},
+                             "invalid_fiducial_spacing");
+                         expect_failure(rejected, id + " encode");
+                         const std::string diagnostics = rejected.out + rejected.err;
+                         require(diagnostics.find(
+                                     "encode: --fiducial-spacing must be between 2 and 4294967295\n") !=
+                                     std::string::npos &&
+                                     diagnostics.find(
+                                         "encode: unknown option: --fiducial-spacing=1") ==
+                                         std::string::npos,
+                                 id + ": invalid spacing was not rejected at option parsing");
+                         require(ppm_paths(output, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
     cases.push_back({"0222_metadata_guard_ring_uses_palette_noise","Palette-symbol metadata guard cells use non-endpoint palette noise",[](const fs::path& work){
         const std::string id = "0222_metadata_guard_ring_uses_palette_noise";
         const char palette_text[] = "#FF0000 #0000FF #FFFFFF #000000";
@@ -14408,6 +14534,175 @@ static std::vector<TestCase> build_cases() {
                                      std::string::npos,
                                  id + ": out-of-range metadata page was not reported");
                      }});
+    cases.push_back({"0580_encode_rejects_trailing_metadata_page_separator",
+                     "Encoding rejects an empty metadata page after a trailing separator",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0580_encode_rejects_trailing_metadata_page_separator";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 580u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages=1,"},
+                             "encode", payload);
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: invalid --metadata-pages item") !=
+                                     std::string::npos,
+                                 id + ": trailing metadata page separator was not rejected");
+                     }});
+    cases.push_back({"0581_encode_rejects_nonnumeric_metadata_page",
+                     "Encoding rejects a malformed metadata page token",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0581_encode_rejects_nonnumeric_metadata_page";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 581u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages=abc"},
+                             "encode", payload);
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: invalid --metadata-pages item") !=
+                                     std::string::npos,
+                                 id + ": malformed metadata page token was not rejected");
+                     }});
+    cases.push_back({"0582_encode_rejects_empty_attached_metadata_pages",
+                     "Encoding rejects an empty attached metadata page selection",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0582_encode_rejects_empty_attached_metadata_pages";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 582u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages="},
+                             "encode", payload);
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: --metadata-pages requires all, page numbers, or ranges") !=
+                                     std::string::npos,
+                                 id + ": empty attached metadata page selection was not rejected");
+                     }});
+    cases.push_back({"0584_encode_rejects_missing_metadata_pages_value",
+                     "Encoding rejects a bare metadata page option without a value",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0584_encode_rejects_missing_metadata_pages_value";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 584u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult missing = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages"},
+                             "encode_missing_metadata_pages", payload);
+                         expect_failure(missing, id + " missing value");
+                         require(missing.err.find(
+                                     "encode: --metadata-pages requires all, page numbers, or ranges") !=
+                                     std::string::npos,
+                                 id + ": missing metadata page value was not rejected");
+
+                         ProcessResult empty = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages", ""},
+                             "encode_empty_metadata_pages", payload);
+                         expect_failure(empty, id + " empty value");
+                         require(empty.err.find(
+                                     "encode: --metadata-pages requires all, page numbers, or ranges") !=
+                                     std::string::npos,
+                                 id + ": empty separate metadata page value was not rejected");
+                         require(ppm_paths(pages, "page").empty(),
+                                 id + ": rejected metadata page selection emitted pages");
+
+                         pid_t bounded_argv_child = ::fork();
+                         require(bounded_argv_child >= 0,
+                                 id + ": could not fork bounded argv guard case");
+                         if (bounded_argv_child == 0) {
+                             long page_size = ::sysconf(_SC_PAGESIZE);
+                             if (page_size <= 0) _exit(2);
+#if defined(MAP_ANONYMOUS)
+                             const int anonymous_mapping = MAP_ANONYMOUS;
+#else
+                             const int anonymous_mapping = MAP_ANON;
+#endif
+                             void* mapping = ::mmap(nullptr,
+                                                    static_cast<size_t>(page_size) * 2u,
+                                                    PROT_READ | PROT_WRITE,
+                                                    MAP_PRIVATE | anonymous_mapping,
+                                                    -1, 0);
+                             if (mapping == MAP_FAILED ||
+                                 ::mprotect(static_cast<char*>(mapping) + page_size,
+                                            static_cast<size_t>(page_size),
+                                            PROT_NONE) != 0) {
+                                 _exit(3);
+                             }
+                             char option[] = "--metadata-pages";
+                             char** bounded_args = reinterpret_cast<char**>(
+                                 static_cast<char*>(mapping) + page_size - sizeof(char*));
+                             ::new (bounded_args) char*(option);
+                             int status = command_encode(1, bounded_args);
+                             _exit(status == 1 ? 0 : 4);
+                         }
+                         int bounded_argv_status = 0;
+                         require(::waitpid(bounded_argv_child,
+                                           &bounded_argv_status, 0) ==
+                                     bounded_argv_child &&
+                                     WIFEXITED(bounded_argv_status) &&
+                                     WEXITSTATUS(bounded_argv_status) == 0,
+                                 id + ": bare metadata option read beyond the argv bound");
+                     }});
+    cases.push_back({"0583_encode_rejects_duplicate_metadata_pages",
+                     "Encoding rejects repeated attached metadata page selections",
+                     [](const fs::path&) {
+                         const std::string id = "0583_encode_rejects_duplicate_metadata_pages";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path pages = work / "pages";
+                         generate_bytes(work, payload, 3000u, 583u, "payload");
+                         fs::create_directories(pages);
+                         ProcessResult encoded = run_cli(
+                             work,
+                             {"encode", "--input=payload.bin",
+                              "--output-dir=pages", "--prefix=page",
+                              "--page-width=220", "--page-height=220",
+                              "--ecc=3.5", "--metadata-pages=all",
+                              "--metadata-pages=1"},
+                             "encode", payload);
+                         expect_failure(encoded, id + " encode");
+                         require(encoded.err.find(
+                                     "encode: --metadata-pages specified multiple times") !=
+                                     std::string::npos,
+                                 id + ": repeated metadata-page selection was not rejected");
+                         require(ppm_paths(pages, "page").empty(),
+                                 id + ": rejected duplicate metadata selection emitted pages");
+                     }});
     cases.push_back({"0086_decoded_file","Decoded file retains metadata and archive bytes",[](const fs::path&){decoded_file_case();}});
     cases.push_back({"0072_decode_scale_318","Decode a 160x160 page rendered at 3.18 pixels per module",[](const fs::path&){decode_scale_318_case();}});
     cases.push_back({"0079_decode_affine_cell_sampling","Affine retry sampling preserves translated cell coordinates",[](const fs::path&){affine_cell_sampling_case();}});
@@ -14935,6 +15230,161 @@ static std::vector<TestCase> build_cases() {
                                      std::string::npos,
                                  id + ": duplicate overlay assignment diagnostic missing");
                      }});
+    cases.push_back({"0571_encode_accepts_separate_overlay_ppm_argument",
+                     "Encoding accepts an overlay PPM path supplied as the next argument",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0571_encode_accepts_separate_overlay_ppm_argument";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path overlay = work / "overlay.ppm";
+                         fs::path output = work / "pages";
+                         write_file(payload, "payload");
+                         const std::string pixels(180u * 180u * 3u, '\0');
+                         write_file(overlay, "P6\n180 180\n255\n" + pixels);
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(), "--prefix=page",
+                             "--page-width=180", "--page-height=180", "--ecc=0.5",
+                             "--overlay-fraction=0.1", "--overlay-ppm", overlay.string(),
+                             "--overlay-pages=all"}, "separate_overlay_ppm");
+                         expect_success(encoded, id + " encode");
+                         require(ppm_paths(output, "page").size() == 1u,
+                                 id + ": expected one encoded page");
+                     }});
+    cases.push_back({"0572_encode_rejects_duplicate_attached_prefix",
+                     "Encoding rejects repeated attached prefix options",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0572_encode_rejects_duplicate_attached_prefix";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "prefix duplicate fixture");
+                         fs::create_directories(output);
+                         auto rejected = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--prefix=first", "--prefix=second"},
+                             "duplicate_attached_prefix");
+                         expect_failure(rejected, id + " encode");
+                         require((rejected.out + rejected.err).find(
+                                     "encode: --prefix specified multiple times") !=
+                                     std::string::npos,
+                                 id + ": duplicate prefix diagnostic missing");
+                         require(ppm_paths(output, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
+    cases.push_back({"0575_encode_rejects_duplicate_separate_prefix",
+                     "Encoding rejects repeated separate prefix options",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0575_encode_rejects_duplicate_separate_prefix";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "separate prefix duplicate fixture");
+                         fs::create_directories(output);
+                         auto rejected = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180",
+                             "--prefix", "first", "--prefix", "second"},
+                             "duplicate_separate_prefix");
+                         expect_failure(rejected, id + " encode");
+                         require((rejected.out + rejected.err).find(
+                                     "encode: --prefix specified multiple times") !=
+                                     std::string::npos,
+                                 id + ": duplicate prefix diagnostic missing");
+                         require(ppm_paths(output, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
+    cases.push_back({"0573_encode_accepts_separate_prefix_argument",
+                     "Encoding uses a prefix supplied as the next argument",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0573_encode_accepts_separate_prefix_argument";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "separate prefix fixture");
+                         auto encoded = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(), "--prefix", "separate",
+                             "--page-width=180", "--page-height=180"},
+                             "separate_prefix");
+                         expect_success(encoded, id + " encode");
+                         require(ppm_paths(output, "separate").size() == 1u,
+                                 id + ": expected one page with the supplied prefix");
+                     }});
+    cases.push_back({"0574_encode_rejects_prefix_without_value",
+                     "Encoding rejects a prefix option without a following value",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0574_encode_rejects_prefix_without_value";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path output = work / "pages";
+                         write_file(payload, "missing prefix value fixture");
+                         fs::create_directories(output);
+                         auto rejected = run_cli(work, {
+                             "encode", "--input=" + payload.string(),
+                             "--output-dir=" + output.string(),
+                             "--page-width=180", "--page-height=180", "--prefix"},
+                             "missing_prefix_value");
+                         expect_failure(rejected, id + " encode");
+                         require((rejected.out + rejected.err).find(
+                                     "encode: --prefix requires a non-empty value") !=
+                                     std::string::npos,
+                                 id + ": missing prefix value diagnostic missing");
+                         require(ppm_paths(output, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
+    cases.push_back({"0575_encode_rejects_output_dir_without_value",
+                     "Encoding rejects an output directory option without a following value",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0575_encode_rejects_output_dir_without_value";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         write_file(payload, "missing output directory value fixture");
+                         ProcessResult rejected = run_cli(
+                             work, {"encode", "--input=" + payload.string(),
+                                    "--output-dir"},
+                             "missing_output_dir_value");
+                         expect_failure(rejected, id + " encode");
+                         require(rejected.err ==
+                                     "encode: --output-dir requires a non-empty path\n",
+                                 id + ": missing output directory value diagnostic changed");
+                         require(ppm_paths(work, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
+    cases.push_back({"0576_encode_rejects_duplicate_output_dir_separate_value",
+                     "Encoding rejects a duplicate output directory in separate-value form",
+                     [](const fs::path&) {
+                         const std::string id =
+                             "0576_encode_rejects_duplicate_output_dir_separate_value";
+                         fs::path work = make_work_dir(id);
+                         fs::path payload = work / "payload.bin";
+                         fs::path first_output = work / "first_pages";
+                         fs::path second_output = work / "second_pages";
+                         write_file(payload, "duplicate output directory fixture");
+                         ProcessResult rejected = run_cli(
+                             work, {"encode", "--input=" + payload.string(),
+                                    "--output-dir=" + first_output.string(),
+                                    "--output-dir", second_output.string(),
+                                    "--page-width=180", "--page-height=180",
+                                    "--prefix=duplicate"},
+                             "duplicate_output_dir_separate_value");
+                         expect_failure(rejected, id + " encode");
+                         require(rejected.err ==
+                                     "encode: output directory specified multiple times\n",
+                                 id + ": duplicate output directory diagnostic changed");
+                         require(ppm_paths(first_output, "").empty() &&
+                                     ppm_paths(second_output, "").empty(),
+                                 id + ": rejected encode emitted a page");
+                     }});
     cases.push_back({"0544_encode_rejects_duplicate_all_page_overlays",
                      "Encoding rejects two `all` overlays assigned to the same page",
                      [](const fs::path&) {
@@ -15333,7 +15783,7 @@ static std::vector<TestCase> build_cases() {
                              "--output-dir=" + output.string(),
                              "--prefix=overlay", "--page-width=400", "--page-height=400",
                              "--ecc=0.8", "--overlay-fraction=0.1",
-                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages=last",
+                             "--overlay-ppm=" + overlay_a.string(), "--overlay-pages", "last",
                              "--overlay-ppm=" + overlay_b.string(), "--overlay-pages=last"},
                              "duplicate_last_overlay");
                          expect_failure(duplicate, id + " duplicate last-page overlays");
@@ -17593,6 +18043,35 @@ static std::vector<TestCase> build_cases() {
                              return std::make_pair(status, read_file(diagnostics));
                          };
 
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_size = 0ul;
+                         minify_allocation_failure_at = 1ul;
+                         std::pair<int, std::string> hidden_password_allocation =
+                             run_direct({"--hidden-password-cli=hidden password"},
+                                        work / "hidden_password_allocation.stderr");
+                         unsigned long hidden_password_failure_size =
+                             minify_allocation_failure_size;
+                         minify_allocation_failure_at = 0ul;
+                         require(hidden_password_allocation.first == 1 &&
+                                     hidden_password_allocation.second ==
+                                         "encode: failed to allocate hidden password buffer\n" &&
+                                     hidden_password_failure_size == 64ul,
+                                 id + ": hidden password allocation failure was not reported");
+
+                         minify_allocation_count = 0ul;
+                         minify_allocation_failure_size = 0ul;
+                         minify_allocation_failure_at = 1ul;
+                         std::pair<int, std::string> password_allocation =
+                             run_direct({"--password-cli=visible password"},
+                                        work / "password_allocation.stderr");
+                         unsigned long password_failure_size = minify_allocation_failure_size;
+                         minify_allocation_failure_at = 0ul;
+                         require(password_allocation.first == 1 &&
+                                     password_allocation.second ==
+                                         "encode: failed to allocate password buffer\n" &&
+                                     password_failure_size == 64ul,
+                                 id + ": visible password allocation failure was not reported");
+
                          makocode_test_force_ecc_minimum_unavailable = true;
                          std::pair<int, std::string> minimum = run_direct(
                              {"--input=" + payload.string(), "--page-width=1000",
@@ -17623,6 +18102,147 @@ static std::vector<TestCase> build_cases() {
                          require(size_limit.first == 1 && size_limit.second ==
                                      "encode: --fill-pages size is too large\n",
                                  id + ": unrepresentable fill-page size was not rejected");
+
+                         fs::path final_fit_output = work / "final_fit_pages";
+                         makocode_test_force_final_page_fit_failure = true;
+                         std::pair<int, std::string> final_fit = run_direct(
+                             {"--input=" + payload.string(),
+                              "--output-dir=" + final_fit_output.string(),
+                              "--prefix=final-fit"},
+                             work / "final_fit.stderr");
+                         makocode_test_force_final_page_fit_failure = false;
+                         require(final_fit.first == 1 && final_fit.second ==
+                                     "encode: payload does not fit the maximum automatic page dimensions\n",
+                                 id + ": final automatic dimension failure was not reported");
+                         require(ppm_paths(final_fit_output, "final-fit").empty(),
+                                 id + ": output pages were created after final fitting rejection");
+
+                         fs::path visible_archive_input = work / "visible-archive-dir";
+                         fs::create_directories(visible_archive_input);
+                         fs::path visible_archive_dangling = visible_archive_input / "dangling-link";
+                         fs::create_symlink("missing-target", visible_archive_dangling);
+                         fs::path visible_archive_output = work / "visible_archive_pages";
+                         std::pair<int, std::string> visible_archive_collection = run_direct(
+                             {"--input=" + visible_archive_input.string(),
+                              "--output-dir=" + visible_archive_output.string(),
+                              "--prefix=visible-archive"},
+                             work / "visible_archive_collection.stderr");
+                         require(visible_archive_collection.first == 1 &&
+                                     visible_archive_collection.second ==
+                                         "encode: unable to stat " +
+                                             visible_archive_dangling.string() + "\n",
+                                 id + ": visible directory collection failure was not propagated");
+                         require(ppm_paths(visible_archive_output,
+                                           "visible-archive").empty(),
+                                 id + ": pages were written after visible directory collection failure");
+
+                         fs::path protected_random_output = work / "protected_random_pages";
+                         fs::path protected_random_diagnostics =
+                             work / "protected_random.stderr";
+                         pid_t protected_random_child = ::fork();
+                         require(protected_random_child >= 0,
+                                 id + ": could not fork protected random-fill failure case");
+                         if (protected_random_child == 0) {
+                             makocode::makocode_test_fail_stealth_random = true;
+                             std::pair<int, std::string> result = run_direct({
+                                 "--input=" + payload.string(),
+                                 "--password-cli=protected-container-password",
+                                 "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                                 "--page-width=1000", "--page-height=1000",
+                                 "--output-dir=" + protected_random_output.string(),
+                                 "--prefix=protected-random"},
+                                 protected_random_diagnostics);
+                             _exit(result.first == 1 && result.second ==
+                                       "encode: failed to construct protected data section\n" &&
+                                       !makocode::makocode_test_fail_stealth_random
+                                       ? 0 : 1);
+                         }
+                         int protected_random_wait_status = 0;
+                         require(::waitpid(protected_random_child,
+                                           &protected_random_wait_status, 0) ==
+                                     protected_random_child &&
+                                     WIFEXITED(protected_random_wait_status) &&
+                                     WEXITSTATUS(protected_random_wait_status) == 0,
+                                 id + ": protected container random-fill failure was not propagated");
+                         require(ppm_paths(protected_random_output,
+                                           "protected-random").empty(),
+                                 id + ": pages were written after protected container random-fill failure");
+
+                         fs::path hidden_archive_input = work / "hidden-archive.bin";
+                         write_file(hidden_archive_input, "hidden archive fixture");
+
+                         makocode_test_normalize_path_calls = 0u;
+                         makocode_test_normalize_path_fail_at = 2u;
+                         std::pair<int, std::string> hidden_archive_normalize = run_direct(
+                             {"--input=" + payload.string(),
+                              "--hidden=0.5",
+                              "--hidden-input=" + hidden_archive_input.string(),
+                              "--hidden-password-cli=hidden archive password",
+                              "--password-cli=visible archive password",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                              "--page-width=1000", "--page-height=1000"},
+                             work / "hidden_archive_normalize.stderr");
+                         makocode_test_normalize_path_fail_at = 0u;
+                         require(hidden_archive_normalize.first == 1 &&
+                                     makocode_test_normalize_path_calls == 2u &&
+                                     hidden_archive_normalize.second ==
+                                         "encode: failed to normalize hidden input path " +
+                                             hidden_archive_input.string() + "\n",
+                                 id + ": hidden archive path normalization failure was not reported");
+
+                         require(::setenv("MAKOCODE_TEST_FAIL_OPEN_FILE",
+                                          hidden_archive_input.c_str(), 1) == 0,
+                                 id + ": could not enable hidden input read failure injection");
+                         std::pair<int, std::string> hidden_archive_read = run_direct(
+                             {"--input=" + payload.string(),
+                              "--hidden=0.5",
+                              "--hidden-input=" + hidden_archive_input.string(),
+                              "--hidden-password-cli=hidden archive password",
+                              "--password-cli=visible archive password",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                              "--page-width=1000", "--page-height=1000"},
+                             work / "hidden_archive_read.stderr");
+                         ::unsetenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
+                         require(hidden_archive_read.first == 1 &&
+                                     hidden_archive_read.second ==
+                                         "encode: failed to read hidden input " +
+                                             hidden_archive_input.string() + "\n",
+                                 id + ": hidden archive read failure was not reported");
+
+                         makocode_test_archive_add_file_calls = 0u;
+                         makocode_test_archive_add_file_fail_at = 2u;
+                         std::pair<int, std::string> hidden_archive_add = run_direct(
+                             {"--input=" + payload.string(),
+                              "--hidden=0.5",
+                              "--hidden-input=" + hidden_archive_input.string(),
+                              "--hidden-password-cli=hidden archive password",
+                              "--password-cli=visible archive password",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                              "--page-width=1000", "--page-height=1000"},
+                             work / "hidden_archive_add.stderr");
+                         makocode_test_archive_add_file_fail_at = 0u;
+                         require(hidden_archive_add.first == 1 &&
+                                     makocode_test_archive_add_file_calls == 2u &&
+                                     hidden_archive_add.second.empty(),
+                                 id + ": hidden archive file-add failure was not returned directly");
+
+                         makocode_test_archive_finalize_calls = 0u;
+                         makocode_test_archive_finalize_fail_at = 2u;
+                         std::pair<int, std::string> hidden_archive_finalize = run_direct(
+                             {"--input=" + payload.string(),
+                              "--hidden=0.5",
+                              "--hidden-input=" + hidden_archive_input.string(),
+                              "--hidden-password-cli=hidden archive password",
+                              "--password-cli=visible archive password",
+                              "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                              "--page-width=1000", "--page-height=1000"},
+                             work / "hidden_archive_finalize.stderr");
+                         makocode_test_archive_finalize_fail_at = 0u;
+                         require(hidden_archive_finalize.first == 1 &&
+                                     makocode_test_archive_finalize_calls == 2u &&
+                                     hidden_archive_finalize.second ==
+                                         "encode: failed to finalize hidden archive\n",
+                                 id + ": hidden archive finalization failure was not reported");
                      }});
     return cases;
 }
@@ -17876,6 +18496,7 @@ int main(int argc, char** argv) {
                        test.id == "0300_decode_page_dimension_overrides" ||
                        test.id == "0110_hidden_volumes_e2e" ||
                        test.id == "0570_encode_boundary_failure_paths" ||
+                       test.id == "0584_encode_rejects_missing_metadata_pages_value" ||
                        test.id == "0319_uniform_region_excludes_metadata_header" ||
                        test.id == "0114_decode_blob_erasures" ||
                        test.id == "0129_palette_symbol_codec" ||

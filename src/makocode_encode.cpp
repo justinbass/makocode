@@ -196,9 +196,6 @@ int command_encode(int arg_count, char** args) {
             continue;
         }
         const char* arg = args[i];
-        if (!arg) {
-            continue;
-        }
         if (ascii_equals_token(arg, ascii_length(arg), "--scatter")) {
             mapping.scatter_payload = true;
             continue;
@@ -391,10 +388,6 @@ int command_encode(int arg_count, char** args) {
         const char overlay_ppm_prefix[] = "--overlay-ppm=";
         const char* overlay_ppm_value = 0;
         if (ascii_equals_token(arg, ascii_length(arg), "--overlay-ppm")) {
-            if (pending_overlay >= 0) {
-                console_line(2, "encode: each --overlay-ppm requires a following --overlay-pages");
-                return 1;
-            }
             if ((i + 1) >= arg_count || !args[i + 1] || args[i + 1][0] == '\0') {
                 console_line(2, "encode: --overlay-ppm requires a PPM path");
                 return 1;
@@ -1920,17 +1913,24 @@ int command_encode(int arg_count, char** args) {
         console_line(2, "encode: failed to build frame");
         return 1;
     }
-    if (!fit_page_dimensions(mapping,
-                             footer_config,
-                             frame_bit_count,
-                             !mapping.page_width_set,
-                             !mapping.page_height_set,
-                             width_pixels,
-                             height_pixels,
-                             &page_ecc_summary,
-                             metadata_ecc_redundancy,
-                             unknown_parity_budget,
-                             overlay_erasure_budget)) {
+    bool final_page_dimensions_fit = fit_page_dimensions(mapping,
+                                                         footer_config,
+                                                         frame_bit_count,
+                                                         !mapping.page_width_set,
+                                                         !mapping.page_height_set,
+                                                         width_pixels,
+                                                         height_pixels,
+                                                         &page_ecc_summary,
+                                                         metadata_ecc_redundancy,
+                                                         unknown_parity_budget,
+                                                         overlay_erasure_budget);
+#ifdef MAKOCODE_TEST_BUILD
+    extern bool makocode_test_force_final_page_fit_failure;
+    if (makocode_test_force_final_page_fit_failure) {
+        final_page_dimensions_fit = false;
+    }
+#endif
+    if (!final_page_dimensions_fit) {
         console_line(2, "encode: payload does not fit the maximum automatic page dimensions");
         return 1;
     }
@@ -2737,10 +2737,6 @@ static bool apply_overlay_pixels_with_selector(const OverlayPage& overlay_page,
         overlay_selector.overlay_erasure_budget == 0u ||
         overlay_selector.block_total == 0u ||
         overlay_selector.block_count == 0u) {
-        return false;
-    }
-    if (base_page.height &&
-        (usize)base_page.width > USIZE_MAX_VALUE / (usize)base_page.height) {
         return false;
     }
     usize total_pixels = (usize)base_page.width * (usize)base_page.height;
