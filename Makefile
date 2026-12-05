@@ -19,6 +19,9 @@ UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 APPLE_SDK ?= $(shell xcrun --sdk macosx --show-sdk-path)
 CXXFLAGS += -isystem $(APPLE_SDK)/usr/include/c++/v1
+# LLVM gcov can associate a hit short-circuit line with unevaluated branches.
+# Preserve genhtml's warning while allowing it to render the captured data.
+GENHTML_FLAGS += --ignore-errors inconsistent
 endif
 
 PLATFORM_SOURCE ?= src/makocode_platform.cpp
@@ -89,7 +92,7 @@ coverage: clean
 # Exclude the test driver to avoid its synthesized line-0 coverage records.
 	@lcov --capture --no-external --filter branch_region --directory "$(COVERAGE_DATA_DIR)" --base-directory "$(CURDIR)" --exclude '*/tests/makocode_test.cpp' --output-file "$(LCOV_REPORT)" $(LCOV_RC)
 	$(call test_status,generate coverage HTML)
-	@genhtml $(LCOV_REPORT) --output-directory $(LCOV_HTML_DIR) --branch-coverage $(LCOV_RC)
+	@genhtml $(LCOV_REPORT) --output-directory $(LCOV_HTML_DIR) --branch-coverage $(LCOV_RC) $(GENHTML_FLAGS)
 
 # Compile every translation unit without the host platform implementation.
 # A target integration supplies the makocode_platform_* definitions at link time.

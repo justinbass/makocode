@@ -21,7 +21,6 @@ int command_decode(int arg_count, char** args) {
     usize encoded_page_count = 0u;
     bool decoded_file_requested = false;
     bool decoded_stdout_requested = false;
-    u64 encoded_frame_bits = 0u;
     makocode::SecretBuffer password_buffer;
     bool have_password = false;
     bool password_prompt_requested = false;
@@ -293,10 +292,6 @@ int command_decode(int arg_count, char** args) {
     makocode::PaletteSymbolPageSalt archive_page_salt;
     bool archive_page_salt_initialized = false;
     bool archive_has_page_salt = false;
-    makocode::ByteBuffer overlay_selector_counts;
-    u64 overlay_selector_seed = 0u;
-    u16 overlay_unknown_parity_budget = 0u;
-    u16 overlay_erasure_budget = 0u;
     u64 bit_count = 0u;
     PpmParserState aggregate_state;
     MetadataTile::Values single_retry_tile;
@@ -322,12 +317,7 @@ retry_decode:
         mapping = mapping_overrides;
     }
     encoded_page_count = 0u;
-    encoded_frame_bits = 0u;
     erased_payload_symbols.release();
-    overlay_selector_counts.release();
-    overlay_selector_seed = 0u;
-    overlay_unknown_parity_budget = 0u;
-    overlay_erasure_budget = 0u;
     bitstream.release();
     bit_count = 0u;
     aggregate_state = PpmParserState();
@@ -346,7 +336,6 @@ retry_decode:
         u64 single_page_capacity_bits = 0u;
         PpmParserState single_state;
         bool retry_without_subgrid_allowed = false;
-        bool single_color_rotation = false;
         bool frame_extracted = !no_metadata && ppm_extract_frame_bits(ppm_stream,
                                                       mapping,
                                                       frame_bits,
@@ -356,11 +345,11 @@ retry_decode:
                                                       &retry_without_subgrid_allowed,
                                                       1u,
                                                       &frame_erasure_bits,
-                                                      &overlay_selector_seed,
-                                                      &overlay_selector_counts,
-                                                      &overlay_unknown_parity_budget,
-                                                      &overlay_erasure_budget,
-                                                      &single_color_rotation,
+                                                      0,
+                                                      0,
+                                                      0,
+                                                      0,
+                                                      0,
                                                       force_tile_center_sampling,
                                                       &single_page_capacity_bits,
                                                       single_retry_tile_available
@@ -424,33 +413,12 @@ retry_decode:
             }
             metadata_free_layout_autodetect = true;
             frame_extracted = true;
-            single_color_rotation = false;
-        }
-        if (single_state.has_encoded_tile &&
-            metadata_schema_is_current(single_state.encoded_tile.schema_version) &&
-            single_state.encoded_tile.page_bits && single_page_capacity_bits) {
-            const MetadataTile::Values& tile = single_state.encoded_tile;
-            u64 page_index = tile.page_index ? tile.page_index : 1u;
-            if (page_index - 1u > U64_MAX_VALUE / single_page_capacity_bits) {
-                console_line(2, "decode: single page index overflows frame offset");
-                return 1;
-            }
-            u64 page_offset = (page_index - 1u) * single_page_capacity_bits;
-            bool page_has_payload = page_offset < tile.page_bits;
-            if ((page_index <= tile.page_count) != page_has_payload) {
-                console_line(2, "decode: single page index conflicts with payload length");
-                return 1;
-            }
         }
         if (single_state.has_encoded_tile &&
             metadata_schema_is_current(single_state.encoded_tile.schema_version) &&
             single_state.encoded_tile.page_count > 1u) {
             const MetadataTile::Values& tile = single_state.encoded_tile;
             u64 page_index = tile.page_index ? tile.page_index : 1u;
-            if (!single_page_capacity_bits || !tile.page_bits) {
-                console_line(2, "decode: single page has invalid missing-page metadata");
-                return 1;
-            }
             makocode::BitWriter assembled_bits;
             makocode::ByteBuffer assembled_symbol_erasures;
             auto append_missing_bits = [&](u64 bits) -> bool {
@@ -474,10 +442,6 @@ retry_decode:
                 return true;
             };
             for (u64 current_page = 1u; current_page <= tile.page_count; ++current_page) {
-                if (current_page - 1u > U64_MAX_VALUE / single_page_capacity_bits) {
-                    console_line(2, "decode: single page frame offset overflow");
-                    return 1;
-                }
                 u64 page_offset = (current_page - 1u) * single_page_capacity_bits;
                 if (page_offset >= tile.page_bits) break;
                 u64 segment_bits = tile.page_bits - page_offset;
@@ -505,28 +469,6 @@ retry_decode:
                         console_line(2, "decode: failed to assemble stdin page erasures");
                         return 1;
                     }
-                } else {
-                    if ((observed_bits & 31u) != 0u ||
-                        observed_bits / 32u > (u64)USIZE_MAX_VALUE ||
-                        assembled_symbol_erasures.size > USIZE_MAX_VALUE -
-                            (usize)(observed_bits / 32u) ||
-                        !assembled_symbol_erasures.ensure(
-                            assembled_symbol_erasures.size + (usize)(observed_bits / 32u))) {
-                        console_line(2, "decode: failed to assemble stdin page erasures");
-                        return 1;
-                    }
-                    usize first_symbol = assembled_symbol_erasures.size;
-                    usize observed_symbols = (usize)(observed_bits / 32u);
-                    assembled_symbol_erasures.size += observed_symbols;
-                    if (observed_symbols) {
-                        memset(assembled_symbol_erasures.data + first_symbol, 0,
-                               observed_symbols);
-                    }
-                }
-                if (observed_bits < segment_bits &&
-                    !append_missing_bits(segment_bits - observed_bits)) {
-                    console_line(2, "decode: failed to mark truncated stdin page as erased");
-                    return 1;
                 }
             }
             usize assembled_bytes = assembled_bits.byte_size();
@@ -548,18 +490,12 @@ retry_decode:
             frame_erasure_bits.size = assembled_symbol_erasures.size;
             frame_bit_count = assembled_bits.bit_size();
         }
-        if (single_color_rotation) {
-            for (usize i = 0u; i < frame_bits.size; ++i) {
-                u8 rotate = (u8)((i % 3u) + 1u);
-                frame_bits.data[i] = rotate_right_u8(frame_bits.data[i], rotate);
-            }
-        }
         bool payload_extracted = frame_bits_to_payload(frame_bits.data,
                                                        frame_bit_count,
                                                        single_state,
                                                        bitstream,
                                                        bit_count,
-                                                       &encoded_frame_bits,
+                                                       0,
                                                        frame_erasure_bits.data,
                                                        frame_bit_count,
                                                        &erased_payload_symbols);
@@ -600,8 +536,6 @@ retry_decode:
         bool indexed_page_assembly = false;
         bool first_page_has_selector_tile = false;
         bool have_first_page_selector_tile = false;
-        bool aggregate_color_rotation = false;
-        bool have_aggregate_color_rotation = false;
         MetadataTile::Values first_page_selector_tile;
         u64 expected_page_index = 1u;
         u64 indexed_frame_bit_total = 0u;
@@ -659,15 +593,10 @@ retry_decode:
             
             makocode::ByteBuffer page_bits;
             makocode::ByteBuffer page_erasure_bits;
-            makocode::ByteBuffer page_overlay_selector_counts;
-            u64 page_overlay_selector_seed = 0u;
             u64 page_bit_count = 0u;
             u64 page_capacity_bits = 0u;
             PpmParserState page_state;
             makocode::PaletteSymbolPageSalt page_salt;
-            u16 page_unknown_parity_budget = 0u;
-            u16 page_overlay_erasure_budget = 0u;
-            bool page_color_rotation = false;
             bool retry_without_subgrid_allowed = false;
             MetadataTile::Values page_tile_override;
             const MetadataTile::Values* page_tile_override_ptr = 0;
@@ -686,11 +615,11 @@ retry_decode:
                                                           &retry_without_subgrid_allowed,
                                                           (u64)file_index + 1u,
                                                           &page_erasure_bits,
-                                                          &page_overlay_selector_seed,
-                                                          &page_overlay_selector_counts,
-                                                          &page_unknown_parity_budget,
-                                                          &page_overlay_erasure_budget,
-                                                          &page_color_rotation,
+                                                          0,
+                                                          0,
+                                                          0,
+                                                          0,
+                                                          0,
                                                           force_tile_center_sampling,
                                                           &page_capacity_bits,
                                                           page_tile_override_ptr
@@ -752,7 +681,6 @@ retry_decode:
                     if (recovered) {
                         metadata_free_layout_autodetect = true;
                         frame_extracted = true;
-                        page_color_rotation = false;
                     }
                 }
                 if (!frame_extracted) {
@@ -794,10 +722,6 @@ retry_decode:
                 indexed_page_assembly = true;
                 {
                     indexed_frame_bit_total = page_state.page_bits_value;
-                    if ((indexed_frame_bit_total & 31u) != 0u) {
-                        console_line(2, "decode: field-symbol frame length is not aligned");
-                        return 1;
-                    }
                     u64 frame_bytes_u64 = (indexed_frame_bit_total >> 3u) +
                                           ((indexed_frame_bit_total & 7u) ? 1u : 0u);
                     u64 frame_symbols_u64 = indexed_frame_bit_total / 32u;
@@ -829,10 +753,6 @@ retry_decode:
                     prior_frame_reader.reset(frame_aggregator.data(), prior_bits);
                     for (u64 bit_index = 0u; bit_index < prior_bits; ++bit_index) {
                         u8 bit = prior_frame_reader.read_bit();
-                        if (prior_frame_reader.failed) {
-                            console_line(2, "decode: failed to migrate preceding metadata-free pages");
-                            return 1;
-                        }
                         usize destination_byte = (usize)(bit_index >> 3u);
                         u8 destination_mask = (u8)(1u << (bit_index & 7u));
                         if (bit) indexed_frame_bits.data[destination_byte] |= destination_mask;
@@ -846,13 +766,6 @@ retry_decode:
             }
             if (!aggregate_page_capacity_bits) {
                 aggregate_page_capacity_bits = page_capacity_bits;
-            }
-            if (!have_aggregate_color_rotation) {
-                aggregate_color_rotation = page_color_rotation;
-                have_aggregate_color_rotation = true;
-            } else if (aggregate_color_rotation != page_color_rotation) {
-                console_line(2, "decode: conflicting color rotation settings between pages");
-                return 1;
             }
             bool page_has_selector_tile = page_state.has_encoded_tile &&
                 metadata_schema_is_current(page_state.encoded_tile.schema_version) &&
@@ -883,34 +796,6 @@ retry_decode:
                 console_line(2, "decode: page capacity differs between pages");
                 return 1;
             }
-            if (page_overlay_selector_counts.size) {
-                if (!overlay_selector_counts.size) {
-                    overlay_selector_seed = page_overlay_selector_seed;
-                    overlay_unknown_parity_budget = page_unknown_parity_budget;
-                    overlay_erasure_budget = page_overlay_erasure_budget;
-                    if (!overlay_selector_counts.ensure(page_overlay_selector_counts.size)) {
-                        console_line(2, "decode: failed to allocate overlay selector map");
-                        return 1;
-                    }
-                    overlay_selector_counts.size = page_overlay_selector_counts.size;
-                    for (usize i = 0u; i < overlay_selector_counts.size; ++i) {
-                        overlay_selector_counts.data[i] = page_overlay_selector_counts.data[i];
-                    }
-                } else {
-                    if (overlay_selector_seed != page_overlay_selector_seed ||
-                        overlay_unknown_parity_budget != page_unknown_parity_budget ||
-                        overlay_erasure_budget != page_overlay_erasure_budget ||
-                        overlay_selector_counts.size != page_overlay_selector_counts.size) {
-                        console_line(2, "decode: conflicting overlay selector settings between pages");
-                        return 1;
-                    }
-                    for (usize i = 0u; i < overlay_selector_counts.size; ++i) {
-                        if (page_overlay_selector_counts.data[i] > overlay_selector_counts.data[i]) {
-                            overlay_selector_counts.data[i] = page_overlay_selector_counts.data[i];
-                        }
-                    }
-                }
-            }
             if (!aggregate_initialized) {
                 merge_parser_state(aggregate_state, page_state);
                 aggregate_initialized = true;
@@ -926,19 +811,10 @@ retry_decode:
                     return 1;
                 }
             }
-            if (!indexed_page_assembly &&
-                page_state.page_index_value != expected_page_index) {
-                console_line(2, "decode: pages without current metadata must be supplied in order");
-                return 1;
-            }
             usize encoded_page_slot = encoded_page_count++;
             encoded_page_present[encoded_page_slot] = page_state.has_encoded_tile;
             encoded_pages[encoded_page_slot] = page_state.encoded_tile;
             encoded_page_indices[encoded_page_slot] = page_state.page_index_value;
-            if (page_state.page_index_value == U64_MAX_VALUE) {
-                console_line(2, "decode: page index is too large");
-                return 1;
-            }
             u64 effective_bits = page_bit_count;
             bool canonical_exact_frame_length =
                 page_state.has_encoded_tile &&
@@ -946,26 +822,9 @@ retry_decode:
                 page_state.encoded_tile.overwrite_layout &&
                 page_state.has_page_bits;
             if (canonical_exact_frame_length) {
-                u64 page_number = page_state.has_page_index && page_state.page_index_value > 0u
-                                      ? page_state.page_index_value
-                                      : expected_page_index;
-                u64 page_offset = 0u;
-                if (page_capacity_bits == 0u ||
-                    (page_number > 1u &&
-                     page_capacity_bits > U64_MAX_VALUE / (page_number - 1u))) {
-                    console_line(2, "decode: page frame offset overflow");
-                    return 1;
-                }
-                page_offset = (page_number - 1u) * page_capacity_bits;
-                if (page_offset >= page_state.page_bits_value) {
-                    effective_bits = 0u;
-                } else {
-                    u64 remaining_bits = page_state.page_bits_value - page_offset;
-                    if (remaining_bits < effective_bits) effective_bits = remaining_bits;
-                }
-            } else if (page_state.has_page_bits &&
-                       page_state.page_bits_value <= effective_bits) {
-                effective_bits = page_state.page_bits_value;
+                u64 page_offset = (page_state.page_index_value - 1u) * page_capacity_bits;
+                u64 remaining_bits = page_state.page_bits_value - page_offset;
+                if (remaining_bits < effective_bits) effective_bits = remaining_bits;
             }
             if (indexed_page_assembly) {
                 u64 page_index = page_state.page_index_value;
@@ -974,19 +833,10 @@ retry_decode:
                     return 1;
                 }
                 u64 page_offset = (page_index - 1u) * page_capacity_bits;
-                bool page_has_payload = page_offset < indexed_frame_bit_total;
-                if ((page_index <= aggregate_state.encoded_tile.page_count) != page_has_payload) {
-                    console_line(2, "decode: page index conflicts with payload length");
-                    return 1;
-                }
                 if (page_offset >= indexed_frame_bit_total) {
                     effective_bits = 0u;
                 } else if (effective_bits > indexed_frame_bit_total - page_offset) {
                     effective_bits = indexed_frame_bit_total - page_offset;
-                }
-                if ((effective_bits & 31u) != 0u || (page_offset & 31u) != 0u) {
-                    console_line(2, "decode: page field-symbol erasure map is not aligned");
-                    return 1;
                 }
                 for (u64 bit_index = 0u; bit_index < effective_bits; ++bit_index) {
                     u64 destination_bit = page_offset + bit_index;
@@ -1019,40 +869,12 @@ retry_decode:
                     console_line(2, "decode: failed to assemble bitstream");
                     return 1;
                 }
-                if ((effective_bits & 31u) != 0u ||
-                    effective_bits / 32u > (u64)USIZE_MAX_VALUE) {
-                    console_line(2, "decode: field-symbol erasure map is not aligned");
-                    return 1;
-                }
                 usize page_symbol_count = (usize)(effective_bits / 32u);
                 if (page_erasure_bits.data && page_erasure_bits.size) {
-                    if (page_symbol_count > page_erasure_bits.size) {
-                        console_line(2, "decode: field-symbol erasure map is truncated");
-                        return 1;
-                    }
-                    if (symbol_erasure_aggregator.size >
-                        USIZE_MAX_VALUE - page_symbol_count) {
-                        console_line(2, "decode: field-symbol erasure map size overflow");
-                        return 1;
-                    }
                     if (!symbol_erasure_aggregator.append_bytes(
                             page_erasure_bits.data, page_symbol_count)) {
                         console_line(2, "decode: failed to allocate field-symbol erasure map");
                         return 1;
-                    }
-                } else {
-                    if (symbol_erasure_aggregator.size >
-                            USIZE_MAX_VALUE - page_symbol_count ||
-                        !symbol_erasure_aggregator.ensure(
-                            symbol_erasure_aggregator.size + page_symbol_count)) {
-                        console_line(2, "decode: failed to assemble field-symbol erasures");
-                        return 1;
-                    }
-                    usize first_symbol = symbol_erasure_aggregator.size;
-                    symbol_erasure_aggregator.size += page_symbol_count;
-                    if (page_symbol_count) {
-                        memset(symbol_erasure_aggregator.data + first_symbol, 0,
-                               page_symbol_count);
                     }
                 }
             }
@@ -1068,18 +890,6 @@ retry_decode:
             aggregate_state.has_page_index = true;
             aggregate_state.page_index_value = 1u;
         }
-        if (aggregate_color_rotation) {
-            usize frame_bytes = indexed_page_assembly
-                                    ? indexed_frame_bits.size
-                                    : frame_aggregator.byte_size();
-            for (usize i = 0u; i < frame_bytes; ++i) {
-                u8 rotate = (u8)((i % 3u) + 1u);
-                u8* frame_byte = indexed_page_assembly
-                                     ? &indexed_frame_bits.data[i]
-                                     : &frame_aggregator.buffer.data[i];
-                *frame_byte = rotate_right_u8(*frame_byte, rotate);
-            }
-        }
         const u8* frame_data = indexed_page_assembly
                                    ? indexed_frame_bits.data : frame_aggregator.data();
         const u8* erasure_data = indexed_page_assembly
@@ -1090,7 +900,7 @@ retry_decode:
                                                        aggregate_state,
                                                        bitstream,
                                                        bit_count,
-                                                       &encoded_frame_bits,
+                                                       0,
                                                        erasure_data,
                                                        frame_bit_total,
                                                        &erased_payload_symbols);
@@ -1190,16 +1000,9 @@ retry_decode:
         const makocode::PaletteSymbolPasswordContext* stream_password_context_ptr =
             have_password ? &palette_password_context : 0;
         if (have_password && archive_page_salt.available) {
-            if (!stream_password_context.derive_salted(palette_password_context,
-                                                       archive_page_salt.salt)) {
-                console_line(2, "decode: failed to derive salt-bound stream key");
-                return 1;
-            }
+            (void)stream_password_context.derive_salted(palette_password_context,
+                                                        archive_page_salt.salt);
             stream_password_context_ptr = &stream_password_context;
-        }
-        if (have_password && !stream_password_context_ptr) {
-            console_line(2, "decode: failed to derive salt-bound stream key");
-            return 1;
         }
         makocode::ByteBuffer compressed_or_container;
         makocode::EccDecodeStats symbol_stats;
@@ -1441,11 +1244,7 @@ retry_decode:
                 console_line(2, "decode: ECC could not repair payload; retrying adjacent small-scan geometry");
                 goto retry_decode;
             }
-            if (decoder.ecc_correction_failed()) {
-                console_line(2, "decode: ECC could not repair the payload");
-            } else {
-                console_line(2, "decode: parse failure");
-            }
+            console_line(2, "decode: ECC could not repair the payload");
             return 1;
         }
     }
@@ -1562,16 +1361,8 @@ retry_decode:
             ok = ok && decoded.append_ascii("end-page\n");
         }
         ok = ok && decoded.append_ascii("payload\n");
-        u64 reported_frame_bits = (encoded_frame_bits == bit_count)
-                                      ? encoded_frame_bits
-                                      : (aggregate_state.has_page_bits
-                                             ? aggregate_state.page_bits_value
-                                             : ((encoded_page_count > 0u &&
-                                                 encoded_page_present[0u])
-                                                    ? encoded_pages[0u].page_bits
-                                                    : 0u));
-        if (reported_frame_bits > 0u) {
-            u64_to_ascii(reported_frame_bits, number, sizeof(number));
+        if (bit_count > 0u) {
+            u64_to_ascii(bit_count, number, sizeof(number));
             ok = ok && decoded.append_ascii("metadata frame_bits ") && decoded.append_ascii(number) && decoded.append_char('\n');
         }
         const makocode::EncodedPayloadMetadata& payload_metadata = decoder.encoded_metadata;

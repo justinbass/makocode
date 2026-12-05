@@ -83,6 +83,12 @@ extern "C" ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count) 
 }
 
 extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count) {
+#ifdef MAKOCODE_TEST_BUILD
+    if (fd > STDERR_FILENO && ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE")) {
+        errno = ENOSPC;
+        return -1;
+    }
+#endif
     ssize_t result;
     do {
         result = ::write(fd, buffer, count);
@@ -92,11 +98,24 @@ extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t 
 
 extern "C" int makocode_platform_open(const char* path, int flags, ...) {
 #ifdef MAKOCODE_TEST_BUILD
+    if ((flags & MAKOCODE_OPEN_EXCLUSIVE) && ::getenv("MAKOCODE_TEST_FAIL_EXCLUSIVE_OPEN")) {
+        errno = EEXIST;
+        return -1;
+    }
     const char* failed_path = ::getenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
     if ((flags & MAKOCODE_OPEN_READ) && failed_path && path &&
         ::strcmp(failed_path, path) == 0) {
         errno = EACCES;
         return -1;
+    }
+    const char* failed_second_path = ::getenv("MAKOCODE_TEST_FAIL_SECOND_OPEN_FILE");
+    if ((flags & MAKOCODE_OPEN_READ) && failed_second_path && path &&
+        ::strcmp(failed_second_path, path) == 0) {
+        static unsigned matching_opens = 0;
+        if (++matching_opens == 2) {
+            errno = EACCES;
+            return -1;
+        }
     }
 #endif
     int native_flags = 0;

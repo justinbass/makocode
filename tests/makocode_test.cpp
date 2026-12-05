@@ -2746,6 +2746,15 @@ static void interactive_password_case() {
 
     auto pages = ppm_paths(pages_dir, "prompted");
     require(!pages.empty(), id + ": no encoded pages");
+    bool decode_terminal_restored = false;
+    ProcessResult cancelled_decode = run_cli_with_password_prompts(
+        work, {"decode", "--output-dir=" + visible_out.string(), "--password", pages.front()},
+        {{"Password: ", ""}}, true, &decode_terminal_restored);
+    require(cancelled_decode.status != 0 && decode_terminal_restored &&
+            cancelled_decode.out.find("password input failed") != std::string::npos &&
+            cancelled_decode.out.find("decode:") == std::string::npos &&
+            !fs::exists(visible_out / "visible.bin"),
+            id + ": cancelled decode password prompt did not abort decoding");
     ProcessResult visible_decoded = run_cli_with_password_prompts(
         work, {"decode", "--output-dir=" + visible_out.string(), "--password",
                pages.front()},
@@ -2805,6 +2814,36 @@ static void decode_stdin_case() {
     auto result=run_cli(work,{"decode","--output-dir="+decoded.string()},"decode",pages.front());expect_success(result,id+" decode stdin");
 
     compare_files(payload,decoded/"payload.bin",id);
+    fs::path invalid=work/"invalid.ppm";write_file(invalid,"invalid ppm");
+    auto malformed=run_cli(work,{"decode","--no-metadata","--no-fiducials","--page-width=400","--page-height=400","--palette","White Black"},"malformed_stdin",invalid);
+    expect_failure(malformed,id+" malformed stdin");require(malformed.err.find("decode: invalid ppm input")!=std::string::npos,id+": malformed stdin diagnostic missing");
+    auto missing=run_cli(work,{"decode"},"missing_metadata_stdin",invalid);
+    expect_failure(missing,id+" missing metadata stdin");require(missing.err.find("decode: metadata tile missing; aborting")!=std::string::npos,id+": missing stdin metadata diagnostic missing");
+    auto bad_palette=run_cli(work,{"decode","--decoded-stdout","--palette=not-a-color"},"invalid_palette_stdin",pages.front());
+    expect_failure(bad_palette,id+" invalid decode palette");require(bad_palette.err=="decode: --palette contains an unsupported color name or hex code\n",id+": invalid decode palette was not rejected before frame processing");
+    std::vector<std::string> excessive_inputs(1025,"unused.ppm");excessive_inputs.insert(excessive_inputs.begin(),"decode");
+    auto too_many=run_cli(work,excessive_inputs,"too_many_inputs");
+    expect_failure(too_many,id+" too many inputs");require(too_many.err=="decode: too many input files\n",id+": input limit diagnostic changed");
+    auto recover_limit=run_cli(work,{"decode","--recover-limit=2"},"recover_limit_without_palette",pages.front());
+    expect_failure(recover_limit,id+" recover limit without palette recovery");require(recover_limit.err=="decode: --recover-limit requires --recover-palette\n",id+": recover limit diagnostic changed");
+    auto legacy_password=run_cli(work,{"decode","--password=secret",pages.front()},"legacy_password");
+    expect_failure(legacy_password,id+" legacy password option");require(legacy_password.err=="decode: use --password-cli to provide a password argument\n",id+": legacy password diagnostic changed");
+    auto empty_password=run_cli(work,{"decode","--password-cli=",pages.front()},"empty_password");
+    expect_failure(empty_password,id+" empty password");require(empty_password.err=="decode: --password-cli requires a non-empty value\n",id+": empty password diagnostic changed");
+    auto duplicate_password=run_cli(work,{"decode","--password-cli=first","--password-cli=second",pages.front()},"duplicate_password");
+    expect_failure(duplicate_password,id+" duplicate password");require(duplicate_password.err=="decode: password specified multiple times\n",id+": duplicate password diagnostic changed");
+    auto password_allocation=run_process({test_executable().string(),"--decode-password-allocation-failure","--password-cli=secret"},work,{},work/"password_allocation.out",work/"password_allocation.err");
+    expect_failure(password_allocation,id+" password allocation failure");require(password_allocation.err=="decode: failed to allocate password buffer\n",id+": password allocation diagnostic changed");
+    auto missing_fiducials=run_cli(work,{"decode","--no-metadata"},"missing_fiducials_stdin",pages.front());
+    expect_failure(missing_fiducials,id+" missing no-fiducials");require(missing_fiducials.err=="decode: --no-metadata requires --no-fiducials\n",id+": missing no-fiducials diagnostic changed");
+    auto multiple_pages=run_cli(work,{"decode","--no-metadata","--no-fiducials","--palette","White Black","--page-width=400","--page-height=400",pages.front(),pages.front()},"metadata_free_multiple_pages");
+    expect_failure(multiple_pages,id+" metadata-free multiple pages");require(multiple_pages.err=="decode: --no-metadata currently requires one page\n",id+": metadata-free multiple-page diagnostic changed");
+    auto missing_palette=run_cli(work,{"decode","--no-metadata","--no-fiducials","--page-width=400","--page-height=400"},"missing_palette_stdin",pages.front());
+    expect_failure(missing_palette,id+" missing palette");require(missing_palette.err=="decode: --no-metadata requires the encoded --palette\n",id+": missing palette diagnostic changed");
+    for(const std::string& dimension:{"--page-width=400","--page-height=400"}){
+        auto missing_dimension=run_cli(work,{"decode","--no-metadata","--no-fiducials","--palette","White Black",dimension},"missing_dimension",pages.front());
+        expect_failure(missing_dimension,id+" missing dimension");require(missing_dimension.err=="decode: --no-metadata requires --page-width and --page-height\n",id+": missing dimension diagnostic changed");
+    }
 }
 
 static void archive_tree_case() {
@@ -3046,6 +3085,17 @@ static void decoded_file_case(){
     fs::path output_not_directory=work/"output_not_directory";write_file(output_not_directory,"not a directory");
     auto output_path_error=run_cli(work,decode_file_args(pages,output_not_directory,{"--decoded-file","--password-cli=secret"}),"decoded_file_output_error");
     expect_failure(output_path_error,id+" output path is a file");require(output_path_error.err.find("decode: failed to write decoded file")!=std::string::npos,id+": decoded-file output-path diagnostic changed");
+    fs::path collision_out=work/"collision_out";fs::create_directories(collision_out);
+    std::vector<std::string> collision_args={test_executable().string(),"--decode-test", "--decoded-file", "--password-cli=secret", "--output-dir="+collision_out.string()};
+    collision_args.insert(collision_args.end(),pages.begin(),pages.end());
+    auto collision=run_process(collision_args,work,{},work/"collision.out",work/"collision.err",{{"MAKOCODE_TEST_FAIL_EXCLUSIVE_OPEN","1"}},120000);
+    expect_failure(collision,id+" decoded-file open failure");require(!collision.timed_out&&collision.err.find("decode: failed to create decoded file")!=std::string::npos,id+": decoded-file open failure diagnostic changed");
+    fs::path limited_out=work/"limited_out";fs::create_directories(limited_out);
+    std::vector<std::string> limited_args={test_executable().string(),"--decode-test","--decoded-file","--password-cli=secret","--output-dir="+limited_out.string()};
+    limited_args.insert(limited_args.end(),pages.begin(),pages.end());
+    auto limited=run_process(limited_args,work,{},work/"limited.out",work/"limited.err",{{"MAKOCODE_TEST_FAIL_FILE_WRITE","1"}},120000);
+    expect_failure(limited,id+" decoded-file write failure");require(!limited.timed_out&&limited.err.find("decode: failed to write decoded file")!=std::string::npos,id+": decoded-file write failure diagnostic changed");
+    require(matching_files(limited_out,"makocode_decoded_",".txt").empty(),id+": failed decoded-file write left a partial file");
     auto text_files=matching_files(out,"makocode_decoded_",".txt");require(text_files.size()==1,id+": expected one timestamped decoded file");
     std::regex name_re("^makocode_decoded_[0-9]{14}\\.txt$");require(std::regex_match(text_files[0].filename().string(),name_re),id+": invalid decoded filename");
     std::string report=read_file(text_files[0]);
@@ -3061,6 +3111,8 @@ static void decoded_file_case(){
     expect_success(stdin_decode,id+" stdin decoded-file");auto stdin_reports=matching_files(stdin_out,"makocode_decoded_",".txt");require(stdin_reports.size()==1,id+": stdin decoded-file output missing");compare_files(text_files[0],stdin_reports[0],id+" stdin");
     auto stdout_decode=run_cli(work,{"decode","--decoded-stdout","--password-cli=secret","--output-dir="+(work/"not_created").string(),pages.front()},"decode_stdout");
     expect_success(stdout_decode,id+" stdout");require(stdout_decode.out==report,id+": stdout output differs from decoded file");require(!fs::exists(work/"not_created"),id+": decoded-stdout created output directory");
+    auto broken=run_process({test_executable().string(),"--decode-closed-stdout","--decoded-stdout","--password-cli=secret",pages.front()},work,{},work/"broken.out",work/"broken.err",{},120000);
+    expect_failure(broken,id+" stdout write failure");require(!broken.timed_out&&broken.err.find("decode: failed to write decoded stdout")!=std::string::npos,id+": stdout write failure diagnostic changed");
     for(const std::string& flag:{"--decoded-file"}){
         auto conflict=run_cli(work,{"decode","--decoded-stdout",flag,pages.front()},"conflict");expect_failure(conflict,id+" conflicting mode");require(conflict.out.empty(),id+": conflicting mode wrote output");
     }
@@ -4367,6 +4419,20 @@ static void metadata_free_case(bool large){
 static void missing_pages_case(){
     const std::string id="0115_decode_missing_pages";fs::path work=make_work_dir(id);fs::path payload=work/"payload.bin",out=work/"out";unsigned seed=2110;generate_bytes(work,payload,32768,seed,"payload");
     auto enc=run_cli(work,{"encode","--output-dir="+work.string(),"--prefix=page","--page-width=400","--page-height=400","--ecc=0.8"},"encode",payload);expect_success(enc,id+" encode");auto pages=ppm_paths(work,"page");require(pages.size()==4,id+": expected four pages");
+    auto reread_failure=run_process({test_executable().string(),"--decode-test","--decoded-stdout",pages[0],pages[1]},work,{},work/"reread_failure.out",work/"reread_failure.err",{{"MAKOCODE_TEST_FAIL_SECOND_OPEN_FILE",pages[0]}},120000);
+    expect_failure(reread_failure,id+" page reread failure");require(!reread_failure.timed_out&&reread_failure.err.find("decode: failed to read "+pages[0])!=std::string::npos,id+": page reread failure diagnostic missing");
+    auto duplicate=run_cli(work,{"decode","--decoded-stdout",pages[0],pages[0]},"duplicate_page");
+    expect_failure(duplicate,id+" duplicate page");require(duplicate.err.find("decode: duplicate page index")!=std::string::npos,id+": duplicate page diagnostic missing");
+    fs::path alternate_dir=work/"alternate";fs::create_directories(alternate_dir);
+    auto alternate_enc=run_cli(work,{"encode","--output-dir="+alternate_dir.string(),"--prefix=page","--page-width=400","--page-height=400","--ecc=0.8","--palette","White #FF0000"},"alternate_encode",payload);expect_success(alternate_enc,id+" alternate palette encode");
+    auto alternate_pages=ppm_paths(alternate_dir,"page");require(alternate_pages.size()==pages.size(),id+": alternate palette page count differs");
+    auto conflicting=run_cli(work,{"decode","--decoded-stdout",pages[0],alternate_pages[1]},"conflicting_palette");
+    expect_failure(conflicting,id+" conflicting palette");require(conflicting.err.find("decode: conflicting metadata between pages")!=std::string::npos,id+": conflicting metadata diagnostic missing");
+    fs::path wider_dir=work/"wider";fs::create_directories(wider_dir);
+    auto wider_enc=run_cli(work,{"encode","--output-dir="+wider_dir.string(),"--prefix=page","--page-width=420","--page-height=400","--ecc=0.8"},"wider_encode",payload);expect_success(wider_enc,id+" wider page encode");
+    auto wider_pages=ppm_paths(wider_dir,"page");require(wider_pages.size()>1,id+": expected multiple wider pages");
+    auto capacity_conflict=run_cli(work,{"decode","--decoded-stdout",pages[0],wider_pages[1]},"conflicting_capacity");
+    expect_failure(capacity_conflict,id+" conflicting capacity");require(capacity_conflict.err.find("decode: page capacity differs between pages")!=std::string::npos,id+": conflicting capacity diagnostic missing");
     for(const auto& item:std::vector<std::pair<std::string,std::vector<std::string>>>{{"middle",{pages[0],pages[2],pages[3]}},{"shuffled",{pages[3],pages[0],pages[2]}},{"first",{pages[1],pages[2],pages[3]}},{"last",{pages[0],pages[1],pages[2]}}}){
         std::vector<std::string> args={"decode","--decoded-stdout"};args.insert(args.end(),item.second.begin(),item.second.end());auto decoded=run_cli(work,args,item.first);
         expect_success(decoded,id+" "+item.first);std::string bytes=read_file(payload);check_decoded(decoded.out,std::vector<unsigned char>(bytes.begin(),bytes.end()),0.0,id+" "+item.first);
@@ -4380,6 +4446,14 @@ static void missing_pages_case(){
     fs::path stdin_dir=work/"stdin_pages",stdin_payload=work/"stdin_payload.bin";fs::create_directories(stdin_dir);generate_bytes(work,stdin_payload,8192,2111,"stdin_payload");
     auto stdin_enc=run_cli(work,{"encode","--output-dir="+stdin_dir.string(),"--prefix=stdin","--page-width=400","--page-height=400","--ecc=2.0"},"stdin_encode",stdin_payload);expect_success(stdin_enc,id+" stdin encode");
     auto stdin_pages=ppm_paths(stdin_dir,"stdin");require(stdin_pages.size()==2,id+": expected two stdin fixture pages");auto first=run_cli(work,{"decode","--decoded-stdout"},"stdin_decode",stdin_pages.front());expect_success(first,id+" stdin decode");std::string expected=read_file(stdin_payload);check_decoded(first.out,std::vector<unsigned char>(expected.begin(),expected.end()),0.0,id+" stdin");
+    fs::path salt_a=work/"salt_a",salt_b=work/"salt_b";fs::create_directories(salt_a);fs::create_directories(salt_b);
+    for(const fs::path& dir:{salt_a,salt_b}){
+        auto salted=run_cli(work,{"encode","--output-dir="+dir.string(),"--prefix=salted","--page-width=400","--page-height=400","--ecc=2.0","--password-cli=secret","--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},dir.filename().string(),stdin_payload);
+        expect_success(salted,id+" salted encode");
+    }
+    auto salted_a=ppm_paths(salt_a,"salted"),salted_b=ppm_paths(salt_b,"salted");require(salted_a.size()==2&&salted_b.size()==2,id+": expected two salted pages per archive");
+    auto salt_conflict=run_cli(work,{"decode","--decoded-stdout","--password-cli=secret",salted_a[0],salted_b[1]},"salt_conflict");
+    expect_failure(salt_conflict,id+" conflicting salt");require(salt_conflict.err.find("decode: symbol salt differs between pages")!=std::string::npos,id+": conflicting salt diagnostic missing");
 }
 
 static void orientation_scan_case(){
@@ -4760,6 +4834,29 @@ static void partial_ecc_recovery_case(){
             "partial archive outcome parse="+std::to_string(archive_ok)+
             " first="+std::to_string(check.first)+
             " second="+std::to_string(check.second));
+    const std::string id="0111_partial_ecc_recovery";
+    fs::path work=make_work_dir(id), page_path=work/"partial.ppm", output=work/"recovered";
+    BitWriter frame_writer;
+    for(usize i=0;i<damaged.size;i+=4u)
+        require(frame_writer.write_bits(read_le_u32(damaged.data+i),32u),id+": frame construction failed");
+    ByteBuffer frame;
+    require(frame.ensure(frame_writer.byte_size()),id+": frame allocation failed");
+    frame.size=frame_writer.byte_size();memcpy(frame.data,frame_writer.data(),frame.size);
+    ImageMappingConfig mapping;PageFooterConfig footer_config;FooterLayout footer;
+    const u32 width=2000u,height=2000u;u32 data_height=height;u64 bits_per_page=0,page_count=0;
+    require(compute_page_layout(mapping,footer_config,frame_writer.bit_size(),width,height,footer,data_height,
+                                bits_per_page,page_count,&summary,0.0,summary.unknown_error_budget,
+                                summary.overlay_erasure_budget)&&page_count==1u,id+": page layout failed");
+    ByteBuffer page,fiducials;const u8 white[3]={255,255,255};
+    require(encode_page_to_ppm(mapping,frame,frame_writer.bit_size(),0,width,height,1,bits_per_page,&summary,
+                               0.0,nullptr,0,footer,page)&&
+            apply_default_fiducial_grid(page,fiducials,data_height,white),id+": page render failed");
+    write_file(page_path,std::string(reinterpret_cast<const char*>(fiducials.data),fiducials.size));
+    auto result=run_cli(work,decode_file_args({page_path.string()},output),"partial_decode");
+    expect_success(result,id+" partial CLI decode");
+    require(result.err.find("decode: warning: ECC could not repair all payload blocks; recovered partial data")!=std::string::npos,
+            id+": missing partial recovery warning");
+    require(read_file(output/first_path)==first_data,id+": earlier archive entry was not recovered");
 }
 
 static fs::path damage_palette_row(const fs::path& page,const fs::path& output,unsigned palette_count){
@@ -5669,6 +5766,9 @@ static void raw_fallback_case(){
     makocode::ByteBuffer page;require(encode_page_to_ppm(mapping,frame,frame_bits,0,width,height,1,bits_per_page,&encoder.ecc_info(),0.0,nullptr,0,footer,page),id+": raw fallback fixture page render failed");makocode::ByteBuffer fiducials;const u8 white[3]={255,255,255};require(apply_default_fiducial_grid(page,fiducials,data_height,white),id+": raw fallback fiducials failed");write_file(ppm_path,std::string(reinterpret_cast<const char*>(fiducials.data),fiducials.size));
     fs::path disabled=work/"disabled",enabled=work/"enabled";fs::create_directories(disabled);fs::create_directories(enabled);auto off=run_cli(work,decode_file_args({ppm_path.string()},disabled),"disabled",{},{{"MAKOCODE_DECODE_RAW_FALLBACK","0"}});expect_failure(off,id+" disabled fallback");require(!fs::exists(disabled/"payload.bin"),id+": disabled fallback wrote a raw payload");
     auto on=run_cli(work,decode_file_args({ppm_path.string()},enabled),"enabled",{},{{"MAKOCODE_DECODE_RAW_FALLBACK","1"}});expect_success(on,id+" enabled fallback");compare_files(payload_path,enabled/"payload.bin",id);
+    fs::path normalized=work/"normalized";fs::create_directories(normalized);
+    auto backslash=run_cli(work,{"decode","--output-dir="+normalized.string()+"\\",ppm_path.string()},"backslash",{},{{"MAKOCODE_DECODE_RAW_FALLBACK","1"}});
+    expect_success(backslash,id+" backslash fallback");compare_files(payload_path,normalized/"payload.bin",id+" backslash fallback");
 }
 
 static void unit_scale_scan_case(const std::string& id,bool edge_bleed,bool optical_blur){
@@ -14427,6 +14527,27 @@ static std::vector<TestCase> build_cases() {
         require(encode_status == 1 &&
                     read_file(diagnostics) == "encode: failed to read stdin\n",
                 "0203: encoder did not report stdin read failure at its caller");
+        fs::path decode_diagnostics = make_work_dir("0203_decode_stdin_read_failure") / "diagnostics.txt";
+        int decode_saved_stdin = ::dup(STDIN_FILENO);
+        int decode_saved_stderr = ::dup(STDERR_FILENO);
+        int decode_diagnostic_fd = ::open(decode_diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(decode_saved_stdin >= 0 && decode_saved_stderr >= 0 && decode_diagnostic_fd >= 0,
+                "0203: could not set up decoder stdin failure");
+        require(::dup2(decode_diagnostic_fd, STDERR_FILENO) >= 0 && ::close(STDIN_FILENO) == 0,
+                "0203: could not set decoder descriptors");
+        ::close(decode_diagnostic_fd);
+        was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int decode_status = command_decode(0, nullptr);
+        makocode_test_quiet_stderr = was_quiet;
+        stdin_restore_result = ::dup2(decode_saved_stdin, STDIN_FILENO);
+        ::close(decode_saved_stdin);
+        stderr_restore_result = ::dup2(decode_saved_stderr, STDERR_FILENO);
+        ::close(decode_saved_stderr);
+        require(stdin_restore_result >= 0 && stderr_restore_result >= 0,
+                "0203: could not restore descriptors after decoder stdin failure");
+        require(decode_status == 1 && read_file(decode_diagnostics) == "decode: failed to read stdin\n",
+                "0203: decoder did not report stdin read failure at its caller");
     }});
     cases.push_back({"0204_read_entire_stdin_allocation_failure","Stdin read reports allocation failure and releases its buffer",[](const fs::path&){
         minify_allocation_count = 0ul;
@@ -18291,6 +18412,15 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::strcmp(argv[1], "--decode-password-allocation-failure") == 0) {
+        minify_allocation_count=0ul;minify_allocation_failure_at=1ul;
+        return command_decode(argc-2,argv+2);
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "--decode-test") == 0) return command_decode(argc-2,argv+2);
+    if (argc >= 3 && std::strcmp(argv[1], "--decode-closed-stdout") == 0) {
+        ::close(STDOUT_FILENO);
+        return command_decode(argc-2,argv+2);
+    }
     if (argc > 1 && std::strcmp(argv[1], "--ppm-transform") == 0) return ppm_transform_cli_main(argc - 1, argv + 1);
     if (argc >= 2 && std::strcmp(argv[1], "--checkpoint-allocation-failure") == 0) {
         minify_allocation_count=0;minify_allocation_failure_at=1ul;
@@ -18526,10 +18656,11 @@ int main(int argc, char** argv) {
             }
         }
         int jobs = jobs_from_makeflags();
-        if (jobs > 1 && !main_thread_cases.empty()) --jobs;
+        const bool main_thread_slot = jobs > 1 && !main_thread_cases.empty();
+        if (main_thread_slot) --jobs;
         jobs = std::min<int>(jobs, static_cast<int>(parallel_cases.size()));
         std::vector<std::thread> workers;
-        for (int worker = 0; worker < jobs; ++worker) workers.emplace_back([&] {
+        auto run_parallel_cases = [&] {
             for (;;) {
                 size_t index = next.fetch_add(1);
                 if (index >= parallel_cases.size()) break;
@@ -18542,7 +18673,8 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lock(output_mutex); std::cerr << fail_label << test.id << ": " << error.what() << "\n";
                 }
             }
-        });
+        };
+        for (int worker = 0; worker < jobs; ++worker) workers.emplace_back(run_parallel_cases);
         for (const TestCase* main_thread_case : main_thread_cases) {
             try {
                 { ScopedTestQuietDiagnostics quiet_scope(quiet); main_thread_case->run(output_root()); }
@@ -18553,6 +18685,7 @@ int main(int argc, char** argv) {
                           << error.what() << "\n";
             }
         }
+        if (main_thread_slot) run_parallel_cases();
         for (auto& worker : workers) worker.join();
         // These metadata-heavy decoders are stable alone but can fail under
         // memory pressure while other image tests run in parallel.
