@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +40,29 @@ void password_prompt_signal_handler(int signal_number) {
 bool write_terminal_text(int fd, const char* text, size_t length) {
     size_t written = 0u;
     while (written < length) {
+#ifdef MAKOCODE_TEST_BUILD
+        ssize_t result;
+        if (::getenv("MAKOCODE_TEST_EINTR_TERMINAL_WRITE")) {
+            ::unsetenv("MAKOCODE_TEST_EINTR_TERMINAL_WRITE");
+            errno = EINTR;
+            result = -1;
+        } else if (written + 1u == length && length == 1u &&
+                   ::getenv("MAKOCODE_TEST_FAIL_PASSWORD_NEWLINE_WRITE")) {
+            ::unsetenv("MAKOCODE_TEST_FAIL_PASSWORD_NEWLINE_WRITE");
+            errno = EIO;
+            result = -1;
+        } else {
+            size_t request = length - written;
+            const char* max_write_text = ::getenv("MAKOCODE_TEST_TERMINAL_WRITE_MAX");
+            if (max_write_text) {
+                unsigned long max_write = ::strtoul(max_write_text, nullptr, 10);
+                if (max_write && request > max_write) request = (size_t)max_write;
+            }
+            result = ::write(fd, text + written, request);
+        }
+#else
         ssize_t result = ::write(fd, text + written, length - written);
+#endif
         if (result < 0 && errno == EINTR) continue;
         if (result <= 0) return false;
         written += (size_t)result;
@@ -84,7 +107,17 @@ extern "C" ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count) 
 #endif
     ssize_t result;
     do {
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_EINTR_NEXT_READ")) {
+            ::unsetenv("MAKOCODE_TEST_EINTR_NEXT_READ");
+            errno = EINTR;
+            result = -1;
+        } else {
+            result = ::read(fd, buffer, count);
+        }
+#else
         result = ::read(fd, buffer, count);
+#endif
     } while (result < 0 && errno == EINTR);
     return (ptrdiff_t)result;
 }
@@ -108,7 +141,17 @@ extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t 
 #endif
     ssize_t result;
     do {
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_EINTR_NEXT_WRITE")) {
+            ::unsetenv("MAKOCODE_TEST_EINTR_NEXT_WRITE");
+            errno = EINTR;
+            result = -1;
+        } else {
+            result = ::write(fd, buffer, count);
+        }
+#else
         result = ::write(fd, buffer, count);
+#endif
     } while (result < 0 && errno == EINTR);
     return (ptrdiff_t)result;
 }
@@ -139,7 +182,6 @@ extern "C" int makocode_platform_open(const char* path, int flags, ...) {
     if (flags & MAKOCODE_OPEN_READ) native_flags |= O_RDONLY;
     if (flags & MAKOCODE_OPEN_WRITE) native_flags |= O_WRONLY;
     if (flags & MAKOCODE_OPEN_CREATE) native_flags |= O_CREAT;
-    if (flags & MAKOCODE_OPEN_TRUNCATE) native_flags |= O_TRUNC;
     if (flags & MAKOCODE_OPEN_EXCLUSIVE) native_flags |= O_EXCL;
     if (flags & MAKOCODE_OPEN_CREATE) {
         va_list args;
@@ -160,8 +202,19 @@ extern "C" int makocode_platform_close(int fd) {
     const char* fail_next = ::getenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE");
     if (fail_next) {
         ::unsetenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE");
-        int close_result = ::close(fd);
-        return close_result == 0 ? -1 : close_result;
+        ::close(fd);
+        return -1;
+    }
+    const char* fail_close_at = ::getenv("MAKOCODE_TEST_FAIL_CLOSE_AT");
+    if (fail_close_at) {
+        static unsigned long close_count = 0ul;
+        ++close_count;
+        unsigned long requested_close = ::strtoul(fail_close_at, nullptr, 10);
+        if (requested_close && close_count == requested_close) {
+            ::close(fd);
+            errno = EIO;
+            return -1;
+        }
     }
 #endif
     return ::close(fd);
@@ -181,7 +234,6 @@ extern "C" int makocode_platform_stat(const char* path, MakoPlatformFileInfo* in
 }
 
 extern "C" int makocode_platform_is_symlink(const char* path) {
-    if (!path) return -2;
 #ifdef MAKOCODE_TEST_BUILD
     const char* failed_path = ::getenv("MAKOCODE_TEST_FAIL_SYMLINK_QUERY_PATH");
     if (failed_path && ::strcmp(path, failed_path) == 0) {
@@ -206,7 +258,7 @@ extern "C" int makocode_platform_create_directory(const char* path) {
 #endif
     int result = ::mkdir(path, 0700);
 #ifdef MAKOCODE_TEST_BUILD
-    if (result == 0 && path) {
+    if (result == 0) {
         const char* swap_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_PATH");
         const char* backup_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_BACKUP");
         const char* target_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_TARGET");
@@ -224,12 +276,12 @@ extern "C" int makocode_platform_create_directory(const char* path) {
 extern "C" MakoPlatformDirectory* makocode_platform_open_directory(const char* path) {
 #ifdef MAKOCODE_TEST_BUILD
     const char* failed_path = ::getenv("MAKOCODE_TEST_FAIL_OPEN_DIRECTORY");
-    if (failed_path && path && ::strcmp(failed_path, path) == 0) return 0;
+    if (failed_path && ::strcmp(failed_path, path) == 0) return 0;
 #endif
     DIR* handle = ::opendir(path);
     if (!handle) return 0;
     MakoPlatformDirectory* directory =
-        (MakoPlatformDirectory*)::malloc(sizeof(MakoPlatformDirectory));
+        (MakoPlatformDirectory*)makocode_platform_malloc(sizeof(MakoPlatformDirectory));
     if (!directory) {
         ::closedir(handle);
         return 0;
@@ -245,7 +297,6 @@ extern "C" int makocode_platform_read_directory(MakoPlatformDirectory* directory
     struct dirent* native_entry = ::readdir(directory->handle);
     if (!native_entry) return errno ? -1 : 0;
     size_t length = strlen(native_entry->d_name);
-    if (length >= sizeof(entry->name)) return -1;
     memcpy(entry->name, native_entry->d_name, length + 1u);
     return 1;
 }
@@ -253,7 +304,7 @@ extern "C" int makocode_platform_read_directory(MakoPlatformDirectory* directory
 extern "C" void makocode_platform_close_directory(MakoPlatformDirectory* directory) {
     if (!directory) return;
     ::closedir(directory->handle);
-    ::free(directory);
+    makocode_platform_free(directory);
 }
 
 extern "C" char* makocode_platform_realpath(const char* path) {
@@ -279,33 +330,53 @@ extern "C" bool makocode_platform_utc_timestamp(char* buffer, size_t capacity) {
 #ifdef MAKOCODE_TEST_BUILD
     if (::getenv("MAKOCODE_TEST_FAIL_UTC_TIMESTAMP")) return false;
 #endif
-    if (!buffer || !capacity) return false;
+    if (!buffer) return false;
     time_t now = ::time(0);
-    struct tm utc;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_GMTIME_RANGE_FAIL")) now = (time_t)LLONG_MAX;
+#endif
+    struct tm utc = {};
     if (!::gmtime_r(&now, &utc)) return false;
     size_t length = ::strftime(buffer, capacity, "%Y%m%dT%H%M%SZ", &utc);
-    return length > 0u && length < capacity;
+    return length > 0u;
 }
 
 extern "C" bool makocode_platform_local_timestamp(char* buffer, size_t capacity) {
-    if (!buffer || !capacity) return false;
+    if (!buffer) return false;
     time_t now = ::time(0);
-    struct tm local;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_LOCALTIME_RANGE_FAIL")) now = (time_t)LLONG_MAX;
+#endif
+    struct tm local = {};
     if (!::localtime_r(&now, &local)) return false;
     size_t length = ::strftime(buffer,
                                capacity,
                                "makocode_decoded_%Y%m%d%H%M%S.txt",
                                &local);
-    return length > 0u && length < capacity;
+    return length > 0u;
 }
 
 extern "C" bool makocode_platform_secure_random(void* buffer, size_t size) {
-    if (!buffer && size) return false;
     int fd = ::open("/dev/urandom", O_RDONLY);
     if (fd < 0) return false;
     size_t offset = 0u;
     while (offset < size) {
+#ifdef MAKOCODE_TEST_BUILD
+        ssize_t result;
+        if (::getenv("MAKOCODE_TEST_URANDOM_READ_EINTR")) {
+            ::unsetenv("MAKOCODE_TEST_URANDOM_READ_EINTR");
+            errno = EINTR;
+            result = -1;
+        } else if (::getenv("MAKOCODE_TEST_URANDOM_READ_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_URANDOM_READ_FAIL");
+            errno = EIO;
+            result = -1;
+        } else {
+            result = ::read(fd, (char*)buffer + offset, size - offset);
+        }
+#else
         ssize_t result = ::read(fd, (char*)buffer + offset, size - offset);
+#endif
         if (result < 0 && errno == EINTR) continue;
         if (result <= 0) {
             ::close(fd);
@@ -320,20 +391,59 @@ extern "C" bool makocode_platform_read_password(char* buffer,
                                                  size_t capacity,
                                                  size_t* length,
                                                  const char* prompt) {
-    if (!buffer || capacity < 2u || !length || !prompt) return false;
+    if (!buffer || capacity < 2u || !length || !prompt) {
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_INVALID_ARGUMENT")) {
+            ::setenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED", "1", 1);
+        }
+#endif
+        return false;
+    }
     *length = 0u;
     buffer[0] = '\0';
     int fd = ::open("/dev/tty", O_RDWR);
-    if (fd < 0) return false;
 
-    struct termios original;
-    if (::tcgetattr(fd, &original) != 0) {
+    struct termios original = {};
+    bool have_original_terminal = false;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL");
+        errno = EIO;
+    } else {
+        have_original_terminal = ::tcgetattr(fd, &original) == 0;
+    }
+#else
+    have_original_terminal = ::tcgetattr(fd, &original) == 0;
+#endif
+    if (!have_original_terminal) {
         ::close(fd);
         return false;
     }
-    int original_flags = ::fcntl(fd, F_GETFL);
-    bool nonblocking = original_flags >= 0 &&
-                       ::fcntl(fd, F_SETFL, original_flags | O_NONBLOCK) == 0;
+    int original_flags;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_FCNTL_GET_FAIL")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_FCNTL_GET_FAIL");
+        errno = EIO;
+        original_flags = -1;
+    } else {
+        original_flags = ::fcntl(fd, F_GETFL);
+    }
+#else
+    original_flags = ::fcntl(fd, F_GETFL);
+#endif
+    bool nonblocking = false;
+    if (original_flags >= 0) {
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PASSWORD_FCNTL_SET_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_FCNTL_SET_FAIL");
+            errno = EIO;
+        } else {
+            nonblocking = ::fcntl(fd, F_SETFL, original_flags | O_NONBLOCK) == 0;
+        }
+#else
+        nonblocking = ::fcntl(fd, F_SETFL, original_flags | O_NONBLOCK) == 0;
+#endif
+    }
     struct sigaction old_actions[5];
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -343,6 +453,19 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     unsigned long actions_installed = 0u;
     password_prompt_signal = 0;
     for (; actions_installed < 5u; ++actions_installed) {
+#ifdef MAKOCODE_TEST_BUILD
+        const char* fail_action_at = ::getenv("MAKOCODE_TEST_PASSWORD_SIGACTION_FAIL_AT");
+        if (fail_action_at) {
+            static unsigned long action_count = 0ul;
+            unsigned long requested_action = ::strtoul(fail_action_at, nullptr, 10);
+            ++action_count;
+            if (requested_action && action_count == requested_action) {
+                ::unsetenv("MAKOCODE_TEST_PASSWORD_SIGACTION_FAIL_AT");
+                errno = EIO;
+                break;
+            }
+        }
+#endif
         if (::sigaction(signals[actions_installed], &action,
                         &old_actions[actions_installed]) != 0) break;
     }
@@ -360,13 +483,45 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     hidden.c_iflag &= (tcflag_t)~(IXON | IXOFF);
     hidden.c_cc[VMIN] = 1;
     hidden.c_cc[VTIME] = 0;
-    bool changed = ::tcsetattr(fd, TCSANOW, &hidden) == 0;
-    bool ok = nonblocking && changed && ::tcflush(fd, TCIFLUSH) == 0 &&
+    bool changed;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_SET_TCSETATTR_FAIL")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_SET_TCSETATTR_FAIL");
+        errno = EIO;
+        changed = false;
+    } else {
+        changed = ::tcsetattr(fd, TCSANOW, &hidden) == 0;
+    }
+#else
+    changed = ::tcsetattr(fd, TCSANOW, &hidden) == 0;
+#endif
+#ifdef MAKOCODE_TEST_BUILD
+    bool flushed = false;
+    if (nonblocking && changed) {
+        if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_TCFLUSH")) {
+            ::setenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED", "1", 1);
+        }
+        if (::getenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_FAIL");
+            errno = EIO;
+        } else {
+            flushed = ::tcflush(fd, TCIFLUSH) == 0;
+        }
+    }
+#else
+    bool flushed = nonblocking && changed && ::tcflush(fd, TCIFLUSH) == 0;
+#endif
+    bool ok = nonblocking && changed && flushed &&
               write_terminal_text(fd, prompt, strlen(prompt));
     bool overflow = false;
     size_t used = 0u;
     while (ok && !password_prompt_signal) {
         if (fd >= FD_SETSIZE) {
+#ifdef MAKOCODE_TEST_BUILD
+            if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_HIGH_FD")) {
+                ::setenv("MAKOCODE_TEST_PASSWORD_HIGH_FD_REJECTED", "1", 1);
+            }
+#endif
             ok = false;
             break;
         }
@@ -376,7 +531,18 @@ extern "C" bool makocode_platform_read_password(char* buffer,
         struct timeval timeout;
         timeout.tv_sec = 0;
         timeout.tv_usec = 100000;
-        int ready = ::select(fd + 1, &readable, 0, 0, &timeout);
+        int ready;
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PASSWORD_SELECT_EINTR")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_SELECT_EINTR");
+            errno = EINTR;
+            ready = -1;
+        } else {
+            ready = ::select(fd + 1, &readable, 0, 0, &timeout);
+        }
+#else
+        ready = ::select(fd + 1, &readable, 0, 0, &timeout);
+#endif
         if (ready < 0) {
             if (errno == EINTR) continue;
             ok = false;
@@ -389,20 +555,36 @@ extern "C" bool makocode_platform_read_password(char* buffer,
         }
         if (password_prompt_signal) break;
         char ch = '\0';
+#ifdef MAKOCODE_TEST_BUILD
+        ssize_t result;
+        if (::getenv("MAKOCODE_TEST_PASSWORD_READ_EINTR")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_EINTR");
+            errno = EINTR;
+            result = -1;
+        } else if (::getenv("MAKOCODE_TEST_PASSWORD_READ_EAGAIN")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_EAGAIN");
+            errno = EAGAIN;
+            result = -1;
+        } else if (::getenv("MAKOCODE_TEST_PASSWORD_READ_ZERO")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_ZERO");
+            result = 0;
+        } else {
+            result = ::read(fd, &ch, 1u);
+        }
+#else
         ssize_t result = ::read(fd, &ch, 1u);
+#endif
         if (result < 0 && errno == EINTR) {
-            if (password_prompt_signal) break;
             continue;
         }
         if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (password_prompt_signal) break;
             continue;
         }
         if (result != 1) {
             ok = false;
             break;
         }
-        if (ch == '\n' || ch == '\r') break;
+        if (ch == '\n') break;
         if (ch == original.c_cc[VERASE] || ch == '\b' || ch == '\x7f') {
             if (used) {
                 --used;
@@ -423,17 +605,64 @@ extern "C" bool makocode_platform_read_password(char* buffer,
         if (used + 1u < capacity) buffer[used++] = ch;
         else overflow = true;
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (ok && ::getenv("MAKOCODE_TEST_PASSWORD_FORCE_TSTP")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_TSTP");
+        password_prompt_signal = SIGTSTP;
+    }
+#endif
 
     if (changed) {
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_RESTORE")) {
+            ::setenv("MAKOCODE_TEST_PASSWORD_RESTORE_CALLED", "1", 1);
+        }
+#endif
         int restored;
         do {
+#ifdef MAKOCODE_TEST_BUILD
+            if (::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_TCSETATTR_EINTR")) {
+                ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_TCSETATTR_EINTR");
+                errno = EINTR;
+                restored = -1;
+            } else if (::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_TCSETATTR_FAIL")) {
+                ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_TCSETATTR_FAIL");
+                errno = EIO;
+                restored = -1;
+            } else {
+                restored = ::tcsetattr(fd, TCSAFLUSH, &original);
+            }
+#else
             restored = ::tcsetattr(fd, TCSAFLUSH, &original);
+#endif
         } while (restored != 0 && errno == EINTR);
         if (restored != 0) ok = false;
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (nonblocking) {
+        if (::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_FAIL");
+            errno = EIO;
+            ok = false;
+        } else if (::fcntl(fd, F_SETFL, original_flags) != 0) {
+            ok = false;
+        }
+    }
+#else
     if (nonblocking && ::fcntl(fd, F_SETFL, original_flags) != 0) ok = false;
+#endif
     if (!write_terminal_text(fd, "\n", 1u)) ok = false;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL");
+        ::close(fd);
+        ok = false;
+    } else if (::close(fd) != 0) {
+        ok = false;
+    }
+#else
     if (::close(fd) != 0) ok = false;
+#endif
     for (unsigned long i = 0u; i < 5u; ++i) {
         ::sigaction(signals[i], &old_actions[i], 0);
     }

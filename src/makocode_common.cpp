@@ -1491,9 +1491,7 @@ void console_write(int fd, const char* text) {
     if (fd == 2 && makocode_test_quiet_stderr) return;
 #endif
     usize len = ascii_length(text);
-    if (len) {
-        makocode_platform_write(fd, text, len);
-    }
+    makocode_platform_write(fd, text, len);
 }
 
 void console_line(int fd, const char* text) {
@@ -10501,6 +10499,8 @@ namespace MetadataTile {
         i64 x1 = (i64)floor(x + radius_x);
         i64 y0 = (i64)ceil(y - radius_y);
         i64 y1 = (i64)floor(y + radius_y);
+        double inverse_pitch_x = 1.0 / pitch_x;
+        double inverse_pitch_y = 1.0 / pitch_y;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
         if (x1 >= (i64)width_pixels) x1 = (i64)width_pixels - 1;
@@ -10511,8 +10511,8 @@ namespace MetadataTile {
             for (i64 px = x0; px <= x1; ++px) {
                 double dx = (double)px - x;
                 double dy = (double)py - y;
-                double local_x = (dx * cosine + dy * sine) / pitch_x;
-                double local_y = (-dx * sine + dy * cosine) / pitch_y;
+                double local_x = (dx * cosine + dy * sine) * inverse_pitch_x;
+                double local_y = (-dx * sine + dy * cosine) * inverse_pitch_y;
                 if (fabs(local_x) > 0.5 || fabs(local_y) > 0.5) continue;
                 usize index = ((usize)py * (usize)width_pixels + (usize)px) * 3u;
                 channel_sums[0] += pixel_data_rgb[index];

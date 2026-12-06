@@ -169,16 +169,14 @@ struct ByteBuffer {
     }
 
     void release() {
-        if (data) {
-            if (clear_on_release) {
-                volatile u8* clear = data;
-                for (usize i = 0u; i < capacity; ++i) {
-                    clear[i] = 0u;
-                }
+        if (clear_on_release) {
+            volatile u8* clear = data;
+            for (usize i = 0u; i < capacity; ++i) {
+                clear[i] = 0u;
             }
-            makocode_platform_free(data);
-            data = 0;
         }
+        makocode_platform_free(data);
+        data = 0;
         size = 0;
         capacity = 0;
     }

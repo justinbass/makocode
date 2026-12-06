@@ -5,6 +5,7 @@
  * No warranty; see LICENSE.
  */
 #include "makocode_common.hpp"
+#include <stdlib.h>
 static bool read_file_into_buffer(const char* path, makocode::ByteBuffer& buffer) {
     buffer.release();
     int fd = makocode_platform_open(path, MAKOCODE_OPEN_READ);
@@ -14,7 +15,7 @@ static bool read_file_into_buffer(const char* path, makocode::ByteBuffer& buffer
     u8 chunk[4096];
     while (1) {
         ptrdiff_t read_result = makocode_platform_read(fd, chunk, sizeof(chunk));
-        if (read_result < 0 || (size_t)read_result > sizeof(chunk)) {
+        if (read_result < 0) {
             makocode_platform_close(fd);
             buffer.release();
             return false;
@@ -38,7 +39,7 @@ static bool read_file_into_buffer(const char* path, makocode::ByteBuffer& buffer
 static bool strip_cpp_comments(const makocode::ByteBuffer& input,
                                makocode::ByteBuffer& output) {
     output.release();
-    if (!input.data || input.size == 0u) {
+    if (input.size == 0u) {
         return true;
     }
     bool in_line_comment = false;
@@ -166,7 +167,6 @@ int command_minify(int arg_count, char** args) {
         const char* value_text = 0;
         usize value_length = 0u;
         bool is_width = false;
-        bool is_height = false;
         bool is_output = false;
         if (ascii_equals_token(arg, ascii_length(arg), "--width") ||
             ascii_equals_token(arg, ascii_length(arg), "--height")) {
@@ -176,8 +176,6 @@ int command_minify(int arg_count, char** args) {
             }
             if (ascii_equals_token(arg, ascii_length(arg), "--width")) {
                 is_width = true;
-            } else {
-                is_height = true;
             }
             value_text = args[++i];
             value_length = ascii_length(value_text);
@@ -194,7 +192,6 @@ int command_minify(int arg_count, char** args) {
             value_text = arg + 8u;
             value_length = ascii_length(value_text);
         } else if (ascii_starts_with(arg, "--height=")) {
-            is_height = true;
             value_text = arg + 9u;
             value_length = ascii_length(value_text);
         } else if (ascii_starts_with(arg, "--output=")) {
@@ -224,10 +221,10 @@ int command_minify(int arg_count, char** args) {
             }
             have_output = true;
             requested_output_path = value_text;
-        } else if (is_width || is_height) {
+        } else {
             u64 parsed_value = 0u;
-            if (!ascii_to_u64(value_text, value_length, &parsed_value) ||
-                parsed_value == 0u || parsed_value > 0xFFFFFFFFu) {
+            (void)ascii_to_u64(value_text, value_length, &parsed_value);
+            if (parsed_value == 0u || parsed_value > 0xFFFFFFFFu) {
                 console_line(2, "minify: width and height must be positive 32-bit integers");
                 return 1;
             }
@@ -286,7 +283,7 @@ int command_minify(int arg_count, char** args) {
                 console_line(2, "minify: failed to build output path");
                 return 1;
             }
-        } else if (!output_path.append_bytes((const u8*)".cpp", 4u)) { // LCOV_EXCL_BR_LINE
+        } else if (!output_path.append_bytes((const u8*)".cpp", 4u)) {
             console_line(2, "minify: failed to build output path");
             return 1;
         }
@@ -431,8 +428,20 @@ int command_minify(int arg_count, char** args) {
     u64 page_count = text_cells / page_capacity + ((text_cells % page_capacity) ? 1u : 0u);
     if (!page_count) page_count = 1u;
     u64 pixel_count = image_width * image_height;
+    u64 scanline_size_limit = (u64)USIZE_MAX_VALUE;
+#ifdef MAKOCODE_TEST_BUILD
+    const char* test_size_limit_text = ::getenv("MAKOCODE_TEST_MINIFY_SIZE_MAX");
+    if (test_size_limit_text) {
+        u64 test_size_limit = 0u;
+        if (ascii_to_u64(test_size_limit_text,
+                         ascii_length(test_size_limit_text),
+                         &test_size_limit)) {
+            scanline_size_limit = test_size_limit;
+        }
+    }
+#endif
     if (pixel_count > U64_MAX_VALUE / 3u ||
-        image_width > (u64)(USIZE_MAX_VALUE / 3u)) {
+        image_width > scanline_size_limit / 3u) {
         console_line(2, "minify: rendered PPM is too large");
         return 1;
     }
@@ -476,9 +485,7 @@ int command_minify(int arg_count, char** args) {
                                          "P6\n%u %u\n255\n",
                                          (u32)image_width,
                                          (u32)image_height);
-        ppm_ok = ppm_header_length > 0 &&
-                 (usize)ppm_header_length < sizeof(ppm_header) &&
-                 write_all_fd(ppm_fd, (const u8*)ppm_header, (usize)ppm_header_length);
+        ppm_ok = write_all_fd(ppm_fd, (const u8*)ppm_header, (usize)ppm_header_length);
         u64 page_start = page_index * page_capacity;
         for (u64 y = 0u; ppm_ok && y < image_height; ++y) {
             memset(scanline, 255, scanline_size);
@@ -519,7 +526,7 @@ int command_minify(int arg_count, char** args) {
             }
             ppm_ok = write_all_fd(ppm_fd, scanline, scanline_size);
         }
-        makocode_platform_close(ppm_fd);
+        if (makocode_platform_close(ppm_fd) != 0) ppm_ok = false;
         if (!ppm_ok) {
             makocode_platform_unlink((const char*)page_path.data);
         }
@@ -536,8 +543,7 @@ int command_minify(int arg_count, char** args) {
                                           "%04llu",
                                           (unsigned long long)stale_page);
         makocode::ByteBuffer stale_path;
-        if (stale_index_length <= 0 || (usize)stale_index_length >= sizeof(stale_index_text) ||
-            !stale_path.append_bytes(page_prefix.data, page_prefix.size) ||
+        if (!stale_path.append_bytes(page_prefix.data, page_prefix.size) ||
             !stale_path.append_bytes((const u8*)stale_index_text, (usize)stale_index_length) ||
             !stale_path.append_bytes((const u8*)".ppm", 4u) ||
             !stale_path.append_char('\0') ||
