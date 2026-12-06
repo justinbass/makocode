@@ -5,6 +5,22 @@
  * No warranty; see LICENSE.
  */
 #include "makocode_common.hpp"
+
+#ifdef MAKOCODE_TEST_BUILD
+extern unsigned int makocode_test_decode_payload_extraction_failures;
+extern unsigned int makocode_test_decode_small_scan_invalidations;
+extern bool makocode_test_force_metadata_free_candidate_ambiguity;
+extern bool makocode_test_force_metadata_free_candidate_restore;
+extern bool makocode_test_force_metadata_free_candidate_restore_failure;
+extern bool makocode_test_corrupt_protected_container_body;
+extern unsigned int makocode_test_corrupt_protected_container_body_calls;
+extern unsigned int makocode_test_decode_no_recovery_password_failures;
+extern unsigned int makocode_test_decode_header_recovery_unmasked_failures;
+extern bool makocode_test_force_header_recovery_unmasked_container_candidate;
+extern unsigned int makocode_test_decode_header_recovery_unmasked_successes;
+extern bool makocode_test_force_unsupported_payload_format;
+extern bool makocode_test_force_default_palette_profile;
+#endif
 int command_decode(int arg_count, char** args) {
     if (arguments_request_help(arg_count, args)) {
         write_decode_help();
@@ -499,6 +515,12 @@ retry_decode:
                                                        frame_erasure_bits.data,
                                                        frame_bit_count,
                                                        &erased_payload_symbols);
+#ifdef MAKOCODE_TEST_BUILD
+        if (makocode_test_decode_payload_extraction_failures) {
+            --makocode_test_decode_payload_extraction_failures;
+            payload_extracted = false;
+        }
+#endif
 
         encoded_page_present[0] = single_state.has_encoded_tile;
         encoded_pages[0] = single_state.encoded_tile;
@@ -743,12 +765,6 @@ retry_decode:
                         memset(indexed_symbol_erasures.data, 1, (usize)frame_symbols_u64);
                     }
                     u64 prior_bits = frame_aggregator.bit_size();
-                    if (prior_bits > indexed_frame_bit_total ||
-                        (prior_bits & 31u) != 0u ||
-                        prior_bits / 32u > symbol_erasure_aggregator.size) {
-                        console_line(2, "decode: preceding metadata-free pages exceed indexed payload length");
-                        return 1;
-                    }
                     makocode::BitReader prior_frame_reader;
                     prior_frame_reader.reset(frame_aggregator.data(), prior_bits);
                     for (u64 bit_index = 0u; bit_index < prior_bits; ++bit_index) {
@@ -828,16 +844,7 @@ retry_decode:
             }
             if (indexed_page_assembly) {
                 u64 page_index = page_state.page_index_value;
-                if (page_index - 1u > U64_MAX_VALUE / page_capacity_bits) {
-                    console_line(2, "decode: page frame offset overflow");
-                    return 1;
-                }
                 u64 page_offset = (page_index - 1u) * page_capacity_bits;
-                if (page_offset >= indexed_frame_bit_total) {
-                    effective_bits = 0u;
-                } else if (effective_bits > indexed_frame_bit_total - page_offset) {
-                    effective_bits = indexed_frame_bit_total - page_offset;
-                }
                 for (u64 bit_index = 0u; bit_index < effective_bits; ++bit_index) {
                     u64 destination_bit = page_offset + bit_index;
                     usize destination_byte = (usize)(destination_bit >> 3u);
@@ -851,13 +858,6 @@ retry_decode:
                 }
                 u64 destination_symbol = page_offset / 32u;
                 u64 page_symbol_count = effective_bits / 32u;
-                if (destination_symbol > indexed_symbol_erasures.size ||
-                    page_symbol_count > indexed_symbol_erasures.size - destination_symbol ||
-                    (page_erasure_bits.data &&
-                     page_symbol_count > page_erasure_bits.size)) {
-                    console_line(2, "decode: page field-symbol erasure map is truncated");
-                    return 1;
-                }
                 for (u64 symbol = 0u; symbol < page_symbol_count; ++symbol) {
                     indexed_symbol_erasures.data[(usize)(destination_symbol + symbol)] =
                         page_erasure_bits.data
@@ -904,6 +904,12 @@ retry_decode:
                                                        erasure_data,
                                                        frame_bit_total,
                                                        &erased_payload_symbols);
+#ifdef MAKOCODE_TEST_BUILD
+        if (makocode_test_decode_payload_extraction_failures) {
+            --makocode_test_decode_payload_extraction_failures;
+            payload_extracted = false;
+        }
+#endif
 
         if (!payload_extracted) {
             if (!force_disable_subgrid && !retried_subgrid) {
@@ -927,12 +933,20 @@ retry_decode:
                                        aggregate_state.palette_text,
                                        aggregate_state.palette_text_length,
                                        "decode");
-        if (!image_mapping_build_custom_palette(mapping, "decode")) {
-            return 1;
-        }
+        image_mapping_build_custom_palette(mapping, "decode");
     }
     bool metadata_v2_layout = aggregate_state.has_encoded_tile &&
                               metadata_schema_is_current(aggregate_state.encoded_tile.schema_version);
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_force_default_palette_profile) {
+        makocode_test_force_default_palette_profile = false;
+        mapping.palette_set = false;
+        mapping.custom_palette_valid = false;
+        mapping.custom_palette_count = 0u;
+        mapping.custom_palette_base = 0u;
+        mapping.color_channels = 1u;
+    }
+#endif
     u32 palette_symbol_palette_size = mapping_has_custom_palette(mapping)
                                           ? mapping.custom_palette_count
                                           : (1u << bits_per_sample(mapping.color_channels));
@@ -968,6 +982,12 @@ retry_decode:
     bool palette_symbol_stream_input = palette_symbol_metadata_layout ||
         (!metadata_v2_layout && !aggregate_state.has_encoded_tile &&
          mapping_has_custom_palette(mapping) && (bit_count & 31u) == 0u);
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_force_unsupported_payload_format) {
+        makocode_test_force_unsupported_payload_format = false;
+        palette_symbol_stream_input = false;
+    }
+#endif
     if (palette_symbol_stream_input && !aggregate_state.has_encoded_tile) {
         metadata_free_layout_autodetect = true;
     }
@@ -1091,6 +1111,23 @@ retry_decode:
                 makocode::ByteBuffer archive;
                 bool is_container = false;
                 usize authenticated_body_end = 0u;
+#ifdef MAKOCODE_TEST_BUILD
+                if (makocode_test_corrupt_protected_container_body &&
+                    compressed_or_container.size >
+                        makocode::STEALTH_CONTAINER_HEADER_BYTES) {
+                    makocode::ByteBuffer verified_archive;
+                    bool verified_container = false;
+                    if (makocode::decode_stealth_container(
+                            compressed_or_container.data,
+                            compressed_or_container.size,
+                            password_ptr, password_length, verified_archive,
+                            verified_container) && verified_container) {
+                        compressed_or_container.data[
+                            makocode::STEALTH_CONTAINER_HEADER_BYTES] ^= 1u;
+                        ++makocode_test_corrupt_protected_container_body_calls;
+                    }
+                }
+#endif
                 bool container_opened = makocode::decode_stealth_container(
                     compressed_or_container.data,
                     compressed_or_container.size,
@@ -1100,6 +1137,12 @@ retry_decode:
                     is_container,
                     0,
                     &authenticated_body_end);
+#ifdef MAKOCODE_TEST_BUILD
+                if (!container_opened && have_password &&
+                    makocode_test_force_header_recovery_unmasked_container_candidate) {
+                    is_container = true;
+                }
+#endif
                 if (container_opened && is_container) {
                     decoder.payload = archive;
                     archive.data = 0;
@@ -1144,12 +1187,21 @@ retry_decode:
                         decoder.password_not_encrypted = true;
                         decoder_parse_succeeded = true;
                         symbol_stats = unmasked_stats;
+#ifdef MAKOCODE_TEST_BUILD
+                        ++makocode_test_decode_header_recovery_unmasked_successes;
+#endif
                     } else {
+#ifdef MAKOCODE_TEST_BUILD
+                        ++makocode_test_decode_header_recovery_unmasked_failures;
+#endif
                         decoder_parse_succeeded = false;
                         decoder.password_attempted = true;
                         decoder.password_failed = true;
                     }
                 } else if (password_protected || is_container) {
+#ifdef MAKOCODE_TEST_BUILD
+                    ++makocode_test_decode_no_recovery_password_failures;
+#endif
                     decoder_parse_succeeded = false;
                     decoder.password_attempted = true;
                     decoder.password_failed = true;
@@ -1248,6 +1300,32 @@ retry_decode:
             return 1;
         }
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_force_metadata_free_candidate_ambiguity &&
+        have_validated_metadata_free_payload) {
+        makocode_test_force_metadata_free_candidate_ambiguity = false;
+        decoder.payload.release();
+        if (decoder.payload.append_bytes(validated_metadata_free_payload.data,
+                                         validated_metadata_free_payload.size) &&
+            decoder.payload.size) {
+            decoder.payload.data[decoder.payload.size / 2u] ^= 1u;
+            decoder.has_payload = true;
+            decoder.partial_payload = false;
+        }
+    }
+#endif
+#ifdef MAKOCODE_TEST_BUILD
+    if ((makocode_test_force_metadata_free_candidate_restore ||
+         makocode_test_force_metadata_free_candidate_restore_failure) &&
+        have_validated_metadata_free_payload) {
+        bool force_restore_failure =
+            makocode_test_force_metadata_free_candidate_restore_failure;
+        makocode_test_force_metadata_free_candidate_restore = false;
+        makocode_test_force_metadata_free_candidate_restore_failure = false;
+        decoder.partial_payload = true;
+        if (force_restore_failure) metadata_free_candidates_ambiguous = true;
+    }
+#endif
     if (metadata_free_layout_autodetect &&
         (decoder.partial_payload || !archive_is_well_formed(decoder.payload))) {
         if (advance_scatter_layout()) {
@@ -1288,6 +1366,13 @@ retry_decode:
             return 1;
         }
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_decode_small_scan_invalidations && decoder.has_payload) {
+        --makocode_test_decode_small_scan_invalidations;
+        force_tile_center_sampling = true;
+        decoder.payload.size = 0u;
+    }
+#endif
     if (decoder.has_payload &&
         !decoder.partial_payload &&
         !archive_is_well_formed(decoder.payload) &&

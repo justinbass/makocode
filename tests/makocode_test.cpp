@@ -48,6 +48,18 @@
 static unsigned long minify_allocation_count=0;
 static unsigned long minify_allocation_failure_at=0;
 static unsigned long minify_allocation_failure_size=0;
+unsigned int makocode_test_decode_payload_extraction_failures=0u;
+bool makocode_test_force_metadata_free_candidate_ambiguity=false;
+bool makocode_test_force_metadata_free_candidate_restore=false;
+bool makocode_test_force_metadata_free_candidate_restore_failure=false;
+bool makocode_test_corrupt_protected_container_body=false;
+unsigned int makocode_test_corrupt_protected_container_body_calls=0u;
+unsigned int makocode_test_decode_no_recovery_password_failures=0u;
+unsigned int makocode_test_decode_header_recovery_unmasked_failures=0u;
+bool makocode_test_force_header_recovery_unmasked_container_candidate=false;
+unsigned int makocode_test_decode_header_recovery_unmasked_successes=0u;
+bool makocode_test_force_unsupported_payload_format=false;
+bool makocode_test_force_default_palette_profile=false;
 namespace makocode { bool makocode_test_fail_stealth_random=false; }
 unsigned int makocode_test_archive_add_file_calls=0u;
 unsigned int makocode_test_archive_add_file_fail_at=0u;
@@ -55,6 +67,7 @@ unsigned int makocode_test_archive_finalize_calls=0u;
 unsigned int makocode_test_archive_finalize_fail_at=0u;
 unsigned int makocode_test_normalize_path_calls=0u;
 unsigned int makocode_test_normalize_path_fail_at=0u;
+unsigned int makocode_test_decode_small_scan_invalidations=0u;
 bool makocode_test_force_ecc_minimum_unavailable=false;
 bool makocode_test_force_ecc_fill_unavailable=false;
 bool makocode_test_force_final_page_fit_failure=false;
@@ -12231,6 +12244,1294 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0059_minify_literals","Minify preserves source literals and directives",[](const fs::path&){minify_literals_case();}});
     cases.push_back({"0061_cli_decoder_paths","Decoder image paths, LZMA, and match finder behavior",[](const fs::path&){cli_decoder_paths_case();}});
+    cases.push_back({"0586_decode_option_validation","Decode option parsing rejects invalid and duplicate values",[](const fs::path&){
+        const std::string id = "0586_decode_option_validation";
+        fs::path work = make_work_dir(id);
+        fs::path invalid_ppm = work / "invalid.ppm";
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "decode option parser fixture");
+        write_file(invalid_ppm, "invalid ppm");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "decode_options", {}), "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "decode_options");
+        require(source.size() == 1u, id + ": expected one parser fixture page");
+        std::vector<std::string> failures;
+        auto reject = [&](const std::vector<std::string>& args,
+                          const std::string& tag,
+                          const std::string& diagnostic) {
+            std::vector<std::string> command{
+                test_executable().string(), "--decode-test"};
+            command.insert(command.end(), args.begin() + 1, args.end());
+            ProcessResult result = run_process(command, work, {},
+                                               work / (tag + ".out"),
+                                               work / (tag + ".err"));
+            if (result.status == 0 || result.err != diagnostic + "\n") {
+                failures.push_back(tag + ": " + result.err);
+            }
+        };
+        reject({"decode", "--recover-limit"}, "missing_recover_limit",
+               "decode: --recover-limit requires a positive integer");
+        reject({"decode", "--recover-limit=letters"}, "invalid_recover_limit",
+               "decode: --recover-limit must be a positive integer");
+        reject({"decode", "--output-dir"}, "missing_output_dir",
+               "decode: --output-dir requires a non-empty path");
+        reject({"decode", "--output-dir="}, "empty_output_dir",
+               "decode: --output-dir requires a non-empty path");
+        reject({"decode", "--output-dir=first", "--output-dir=second"},
+               "duplicate_attached_output_dir",
+               "decode: output directory specified multiple times");
+        reject({"decode", "--output-dir", "first", "--output-dir", "second"},
+               "duplicate_separate_output_dir",
+               "decode: output directory specified multiple times");
+        reject({"decode", "--password-cli", "first", "--password-cli", "second"},
+               "duplicate_separate_password",
+               "decode: password specified multiple times");
+        reject({"decode", "--password", "--password"}, "duplicate_password_prompt",
+               "decode: password specified multiple times");
+        reject({"decode", "--password-cli"}, "missing_password_value",
+               "decode: --password-cli requires a non-empty value");
+        reject({"decode", "--palette"}, "missing_palette_value",
+               "decode: --palette requires a quoted list of colors");
+        reject({"decode", "--fiducial-spacing=1"}, "invalid_fiducial_spacing",
+               "decode: --fiducial-spacing must be between 2 and 4294967295");
+        ProcessResult separate_output_dir = run_process(
+            {test_executable().string(), "--decode-test", "--decoded-stdout",
+             "--output-dir", (work / "decoded").string(), source.front()},
+            work, {}, work / "separate_output_dir_value.out",
+            work / "separate_output_dir_value.err");
+        if (separate_output_dir.status != 0 ||
+            separate_output_dir.out.find("MAKOCODE-DECODED") == std::string::npos ||
+            separate_output_dir.err.find("--output-dir") != std::string::npos) {
+            failures.push_back("separate_output_dir_value: " + separate_output_dir.err);
+        }
+        ProcessResult valid_fiducial_spacing = run_process(
+            {test_executable().string(), "--decode-test", "--decoded-stdout",
+             "--fiducial-spacing", "24", source.front()},
+            work, {}, work / "valid_fiducial_spacing.out",
+            work / "valid_fiducial_spacing.err");
+        if (valid_fiducial_spacing.status != 0 ||
+            valid_fiducial_spacing.out.find("MAKOCODE-DECODED") == std::string::npos ||
+            valid_fiducial_spacing.err.find("fiducial-spacing") != std::string::npos) {
+            failures.push_back("valid_fiducial_spacing: " + valid_fiducial_spacing.err);
+        }
+        ProcessResult output_dir_allocation = run_process(
+            {test_executable().string(), "--decode-allocation-failure", "1",
+             "decode", "--output-dir=" + (work / "allocated_output").string(),
+             invalid_ppm.string()}, work, {}, work / "output_dir_allocation.out",
+            work / "output_dir_allocation.err");
+        if (output_dir_allocation.status != 0 ||
+            output_dir_allocation.err !=
+                "decode: failed to allocate output directory buffer\n" ||
+            output_dir_allocation.out.find("DECODE_STATUS:1") == std::string::npos ||
+            output_dir_allocation.out.find("FAILURE_SIZE:") == std::string::npos) {
+            failures.push_back("output_dir_allocation: " + output_dir_allocation.err);
+        }
+        ProcessResult password_derive_allocation = run_process(
+            {test_executable().string(), "--decode-allocation-failure", "2",
+             "decode", "--password-cli=secret", invalid_ppm.string()}, work, {},
+            work / "password_derive_allocation.out",
+            work / "password_derive_allocation.err");
+        if (password_derive_allocation.status != 0 ||
+            password_derive_allocation.err !=
+                "decode: failed to derive password-keyed symbol placement\n" ||
+            password_derive_allocation.out.find("DECODE_STATUS:1") == std::string::npos ||
+            password_derive_allocation.out.find("FAILURE_SIZE:") == std::string::npos) {
+            failures.push_back("password_derive_allocation: " +
+                               password_derive_allocation.err);
+        }
+        std::string failure_summary;
+        for (const std::string& failure : failures) {
+            if (!failure_summary.empty()) failure_summary += "; ";
+            failure_summary += failure;
+        }
+        require(failures.empty(), id + ": option regressions: " + failure_summary);
+    }});
+    cases.push_back({"0587_decode_retries_transient_marker_free_allocation_failure","Marker-free recovery retries after a one-shot allocation failure",[](const fs::path&){
+        const std::string id = "0587_decode_retries_transient_marker_free_allocation_failure";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "retry a transient marker-free allocation failure");
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=" + payload.string(),
+                   "--page-width=160", "--page-height=160", "--no-fiducials",
+                   "--no-metadata", "--palette", "White Black",
+                   "--output-dir=" + pages.string(), "--prefix=marker_free"},
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "marker_free");
+        require(source.size() == 1u, id + ": expected one marker-free page");
+        auto run_direct = [&](const std::vector<std::string>& args,
+                              unsigned long failure_at,
+                              const std::string& tag,
+                              bool use_stdin) {
+            fs::path out_path = work / (tag + ".out");
+            fs::path err_path = work / (tag + ".err");
+            int saved_stdin = dup(STDIN_FILENO);
+            int saved_stdout = dup(STDOUT_FILENO);
+            int saved_stderr = dup(STDERR_FILENO);
+            int in_fd = use_stdin ? open(source.front().c_str(), O_RDONLY) : -1;
+            int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stdin >= 0 && saved_stdout >= 0 && saved_stderr >= 0 &&
+                        (!use_stdin || in_fd >= 0) && out_fd >= 0 && err_fd >= 0,
+                    id + ": could not prepare direct decoder capture");
+            require((!use_stdin || dup2(in_fd, STDIN_FILENO) >= 0) &&
+                        dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                        dup2(err_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect direct decoder output");
+            if (use_stdin) close(in_fd);
+            close(out_fd);
+            close(err_fd);
+            std::vector<char*> argv;
+            argv.reserve(args.size());
+            for (const std::string& arg : args) {
+                argv.push_back(const_cast<char*>(arg.c_str()));
+            }
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = failure_at;
+            bool was_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            int status = command_decode((int)argv.size(), argv.data());
+            makocode_test_quiet_stderr = was_quiet;
+            unsigned long allocation_count = minify_allocation_count;
+            unsigned long failure_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            std::fflush(stdout);
+            std::fflush(stderr);
+            require(dup2(saved_stdin, STDIN_FILENO) >= 0 &&
+                        dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                        dup2(saved_stderr, STDERR_FILENO) >= 0,
+                    id + ": could not restore direct decoder output");
+            close(saved_stdin);
+            close(saved_stdout);
+            close(saved_stderr);
+            std::string output = read_file(out_path);
+            output += "DECODE_STATUS:" + std::to_string(status) +
+                      " ALLOCATION_COUNT:" + std::to_string(allocation_count) +
+                      " FAILURE_SIZE:" + std::to_string(failure_size) + "\n";
+            return std::make_tuple(status, output, read_file(err_path),
+                                   allocation_count, failure_size);
+        };
+        std::vector<std::string> decode_args{
+            "--decoded-stdout", "--no-metadata", "--no-fiducials",
+            "--page-width=160", "--page-height=160", "--palette", "White Black",
+            "--password-cli=unused-password"};
+        std::vector<std::string> file_decode_args = decode_args;
+        file_decode_args.push_back(source.front());
+        std::tuple<int, std::string, std::string, unsigned long, unsigned long> decoded =
+            run_direct(decode_args, 11ul, "retry", true);
+        require(std::get<0>(decoded) == 0 &&
+                    std::get<1>(decoded).find("DECODE_STATUS:0") != std::string::npos &&
+                    std::get<4>(decoded) == 262144ul &&
+                    std::get<1>(decoded).find("MAKOCODE-DECODED") != std::string::npos &&
+                    std::get<1>(decoded).find("retry a transient marker-free allocation failure") !=
+                        std::string::npos,
+                id + ": one-shot input-buffer allocation failure was not recovered (status=" +
+                    std::to_string(std::get<0>(decoded)) + ", size=" +
+                    std::to_string(std::get<4>(decoded)) + ")");
+        std::tuple<int, std::string, std::string, unsigned long, unsigned long>
+            retained_baseline = run_direct(file_decode_args, 100000ul,
+                                           "retained_baseline", false);
+        require(std::get<0>(retained_baseline) == 0 &&
+                    std::get<3>(retained_baseline) >= 93ul,
+                id + ": retained payload baseline allocation trace changed");
+        std::tuple<int, std::string, std::string, unsigned long, unsigned long>
+            alternate_layout = run_direct(file_decode_args, 91ul,
+                                          "retained_failure_91", false);
+        require(std::get<2>(alternate_layout).find(
+                    "decode: metadata absent; retrying alternate payload layout after ECC/archive validation") !=
+                    std::string::npos &&
+                    std::get<1>(alternate_layout).find("DECODE_STATUS:0") !=
+                        std::string::npos &&
+                    std::get<1>(alternate_layout).find(
+                        "retry a transient marker-free allocation failure") != std::string::npos,
+                id + ": alternate metadata-free layout retry did not recover the payload");
+        std::tuple<int, std::string, std::string, unsigned long, unsigned long>
+            retained_failure = run_direct(file_decode_args, 93ul,
+                                          "retained_failure_93", false);
+        require(std::get<2>(retained_failure).find(
+                    "decode: failed to retain validated metadata-free payload") !=
+                    std::string::npos &&
+                    std::get<1>(retained_failure).find("DECODE_STATUS:1") !=
+                        std::string::npos,
+                id + ": validated metadata-free payload allocation failure was not propagated");
+    }});
+    cases.push_back({"0588_decode_assembly_allocation_failures","Decode page assembly propagates allocation failures",[](const fs::path&){
+        const std::string id = "0588_decode_assembly_allocation_failures";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        generate_bytes(work, payload, 8192u, 5588u, "assembly_payload");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "assembly",
+                                   {"--page-width=80", "--page-height=80",
+                                    "--ecc=0.8"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "assembly");
+        require(source.size() > 1u, id + ": expected a multipage fixture");
+        auto run_direct = [&](const std::vector<std::string>& args,
+                              const fs::path& stdin_path,
+                              unsigned long failure_at,
+                              const std::string& tag) {
+            int saved_stdin = ::dup(STDIN_FILENO);
+            int saved_stdout = ::dup(STDOUT_FILENO);
+            int saved_stderr = ::dup(STDERR_FILENO);
+            int input_fd = stdin_path.empty() ? -1 :
+                ::open(stdin_path.c_str(), O_RDONLY);
+            int output_fd = ::open((work / (tag + ".out")).c_str(),
+                                   O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int error_fd = ::open((work / (tag + ".err")).c_str(),
+                                  O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stdin >= 0 && saved_stdout >= 0 && saved_stderr >= 0 &&
+                        (stdin_path.empty() || input_fd >= 0) &&
+                        output_fd >= 0 && error_fd >= 0,
+                    id + ": could not prepare direct decoder run");
+            if (input_fd >= 0) {
+                require(::dup2(input_fd, STDIN_FILENO) >= 0,
+                        id + ": could not redirect decoder input");
+                ::close(input_fd);
+            }
+            require(::dup2(output_fd, STDOUT_FILENO) >= 0 &&
+                        ::dup2(error_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect decoder output");
+            ::close(output_fd);
+            ::close(error_fd);
+            std::vector<char*> argv;
+            argv.reserve(args.size());
+            for (const std::string& arg : args) {
+                argv.push_back(const_cast<char*>(arg.c_str()));
+            }
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = failure_at;
+            bool was_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            int status = command_decode((int)argv.size(), argv.data());
+            makocode_test_quiet_stderr = was_quiet;
+            unsigned long allocation_count = minify_allocation_count;
+            unsigned long failure_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            std::fflush(stdout);
+            std::fflush(stderr);
+            require(::dup2(saved_stdin, STDIN_FILENO) >= 0 &&
+                        ::dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                        ::dup2(saved_stderr, STDERR_FILENO) >= 0,
+                    id + ": could not restore standard descriptors");
+            ::close(saved_stdin);
+            ::close(saved_stdout);
+            ::close(saved_stderr);
+            return std::make_tuple(status, read_file(work / (tag + ".err")),
+                                   allocation_count, failure_size);
+        };
+        std::vector<std::string> stdin_args{"--decoded-stdout"};
+        std::tuple<int, std::string, unsigned long, unsigned long> stdin_baseline =
+            run_direct(stdin_args, source.front(), 100000ul, "stdin_baseline");
+        unsigned long stdin_allocation_count = std::get<2>(stdin_baseline);
+        bool marked_missing_erasure = false;
+        bool assembled_stdin_bits = false;
+        bool assembled_stdin_erasures = false;
+        bool allocated_stdin_pages = false;
+        for (unsigned long failure_at = 90ul;
+             failure_at <= stdin_allocation_count && failure_at <= 110ul &&
+                 !(marked_missing_erasure && assembled_stdin_bits &&
+                   assembled_stdin_erasures && allocated_stdin_pages);
+             ++failure_at) {
+            std::tuple<int, std::string, unsigned long, unsigned long> result =
+                run_direct(stdin_args, source.front(), failure_at,
+                           "stdin_failure_" + std::to_string(failure_at));
+            const std::string& error = std::get<1>(result);
+            marked_missing_erasure = marked_missing_erasure ||
+                error.find("decode: failed to mark missing stdin page as erased") !=
+                    std::string::npos;
+            assembled_stdin_bits = assembled_stdin_bits ||
+                error.find("decode: failed to assemble stdin page bits") !=
+                    std::string::npos;
+            assembled_stdin_erasures = assembled_stdin_erasures ||
+                error.find("decode: failed to assemble stdin page erasures") !=
+                    std::string::npos;
+            allocated_stdin_pages = allocated_stdin_pages ||
+                error.find("decode: failed to allocate assembled stdin pages") !=
+                    std::string::npos;
+        }
+        std::vector<std::string> page_args{"--decoded-stdout", source.front()};
+        std::tuple<int, std::string, unsigned long, unsigned long> page_baseline =
+            run_direct(page_args, {}, 100000ul, "page_baseline");
+        unsigned long page_allocation_count = std::get<2>(page_baseline);
+        bool allocated_indexed_pages = false;
+        for (unsigned long failure_at = 1ul;
+             failure_at <= page_allocation_count && !allocated_indexed_pages;
+             ++failure_at) {
+            std::tuple<int, std::string, unsigned long, unsigned long> result =
+                run_direct(page_args, {}, failure_at,
+                           "page_failure_" + std::to_string(failure_at));
+            allocated_indexed_pages =
+                std::get<1>(result).find(
+                    "decode: failed to allocate metadata-indexed pages") !=
+                std::string::npos;
+        }
+        require(marked_missing_erasure && assembled_stdin_bits &&
+                    assembled_stdin_erasures && allocated_stdin_pages &&
+                    allocated_indexed_pages,
+                id + ": did not reach every stdin and indexed page assembly allocation error path");
+    }});
+    cases.push_back({"0589_decode_archive_output_allocation_failure","Decoded archive serialization propagates output allocation failure",[](const fs::path&){
+        const std::string id = "0589_decode_archive_output_allocation_failure";
+        fs::path work = make_work_dir(id);
+        fs::path input = work / "input";
+        fs::path pages = work / "pages";
+        fs::create_directories(input / "space dir");
+        fs::create_directories(pages);
+        std::string binary(8192u, '\0');
+        for (usize i = 0u; i < binary.size(); ++i) {
+            binary[i] = (char)((i * 73u + 19u) & 0xFFu);
+        }
+        write_file(input / "space dir" / "binary payload.bin", binary);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=input", "--page-width=400",
+                   "--page-height=400", "--ecc=2.0",
+                   "--output-dir=" + pages.string(), "--prefix=archive"}, "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "archive");
+        require(!source.empty(), id + ": encoder produced no pages");
+        std::vector<std::string> decode_args{
+            test_executable().string(), "--decode-allocation-failure", "100000",
+            "decode", "--decoded-stdout"};
+        decode_args.insert(decode_args.end(), source.begin(), source.end());
+        std::vector<std::string> builtin_profile_args{
+            test_executable().string(), "--decode-default-palette-profile",
+            "decode", "--decoded-stdout"};
+        builtin_profile_args.insert(builtin_profile_args.end(),
+                                    source.begin(), source.end());
+        ProcessResult builtin_profile = run_process(
+            builtin_profile_args, work, {}, work / "builtin_profile.out",
+            work / "builtin_profile.err");
+        expect_success(builtin_profile, id + " built-in palette profile");
+        require(builtin_profile.out.find("page 1\nmetadata tile_schema ") !=
+                    std::string::npos,
+                id + ": built-in palette profile omitted page metadata");
+        ProcessResult baseline = run_process(
+            decode_args, work, {}, work / "baseline.out", work / "baseline.err");
+        expect_success(baseline, id + " allocation baseline");
+        require(baseline.out.find("page 1\nmetadata tile_schema ") != std::string::npos,
+                id + ": decoded stdout omitted page metadata");
+        size_t count_marker = baseline.out.find("ALLOCATION_COUNT:");
+        require(count_marker != std::string::npos,
+                id + ": allocation baseline omitted its count");
+        unsigned long allocation_count = std::stoul(
+            baseline.out.substr(count_marker + std::strlen("ALLOCATION_COUNT:")));
+        require(allocation_count >= 122ul,
+                id + ": decoder allocation baseline changed before archive serialization");
+        bool output_allocation_failure_reached = true;
+        for (unsigned long failure_at = 109ul; failure_at <= 122ul; ++failure_at) {
+            std::vector<std::string> args{
+                test_executable().string(), "--decode-allocation-failure",
+                std::to_string(failure_at), "decode", "--decoded-stdout"};
+            args.insert(args.end(), source.begin(), source.end());
+            ProcessResult result = run_process(
+                args, work, {}, work / ("failure_" + std::to_string(failure_at) + ".out"),
+                work / ("failure_" + std::to_string(failure_at) + ".err"));
+            size_t failure_marker = result.out.find("FAILURE_SIZE:");
+            unsigned long failure_size = failure_marker == std::string::npos ? 0ul :
+                std::stoul(result.out.substr(
+                    failure_marker + std::strlen("FAILURE_SIZE:")));
+            bool propagated = failure_size != 0ul &&
+                result.err.find("decode: failed to write decoded stdout") !=
+                    std::string::npos &&
+                result.out.find("DECODE_STATUS:1") != std::string::npos;
+            output_allocation_failure_reached = output_allocation_failure_reached &&
+                propagated;
+        }
+        require(output_allocation_failure_reached,
+                id + ": an archive serialization allocation failure was not propagated");
+    }});
+    cases.push_back({"0590_decode_raw_stream_serialization_allocation_failures","Raw stream serialization propagates escaped output allocation failures",[](const fs::path&){
+        const std::string id = "0590_decode_raw_stream_serialization_allocation_failures";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        std::string bytes(2048u, '\0');
+        for (usize i = 0u; i < bytes.size(); ++i) {
+            bytes[i] = (char)((i * 37u + 11u) & 0xFFu);
+        }
+        write_file(payload, bytes);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--page-width=400", "--page-height=400",
+                   "--palette", "Cyan Magenta Yellow Black",
+                   "--output-dir=" + pages.string(), "--prefix=raw_stream"},
+            "encode", payload);
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "raw_stream");
+        require(source.size() == 1u, id + ": expected one raw stream page");
+        std::vector<std::string> baseline_args{
+            test_executable().string(), "--decode-allocation-failure", "100000",
+            "decode", "--decoded-stdout"};
+        baseline_args.insert(baseline_args.end(), source.begin(), source.end());
+        ProcessResult baseline = run_process(
+            baseline_args, work, {}, work / "baseline.out", work / "baseline.err");
+        expect_success(baseline, id + " baseline decode");
+        size_t status_marker = baseline.out.rfind("\nDECODE_STATUS:");
+        require(status_marker != std::string::npos,
+                id + ": allocation baseline omitted its decode status");
+        std::vector<unsigned char> decoded = decode_stdout_stream(
+            baseline.out.substr(0, status_marker + 1u), id);
+        require(decoded.size() == bytes.size() &&
+                    std::memcmp(decoded.data(), bytes.data(), bytes.size()) == 0,
+                id + ": raw stream contents changed during archive serialization");
+        size_t count_marker = baseline.out.find("ALLOCATION_COUNT:");
+        require(count_marker != std::string::npos,
+                id + ": allocation baseline omitted its count");
+        unsigned long allocation_count = std::stoul(
+            baseline.out.substr(count_marker + std::strlen("ALLOCATION_COUNT:")));
+        require(allocation_count >= 106ul,
+                id + ": decoder allocation baseline changed before stream serialization");
+        const unsigned long failure_indices[] = {98ul, 99ul, 100ul, 101ul, 102ul,
+                                                 103ul, 104ul, 105ul, 106ul};
+        bool all_failures_propagated = true;
+        for (unsigned long failure_at : failure_indices) {
+            std::vector<std::string> args{
+                test_executable().string(), "--decode-allocation-failure",
+                std::to_string(failure_at), "decode", "--decoded-stdout"};
+            args.insert(args.end(), source.begin(), source.end());
+            ProcessResult result = run_process(
+                args, work, {}, work / ("failure_" + std::to_string(failure_at) + ".out"),
+                work / ("failure_" + std::to_string(failure_at) + ".err"));
+            all_failures_propagated = all_failures_propagated &&
+                result.err.find("decode: failed to write decoded stdout") !=
+                    std::string::npos &&
+                result.out.find("DECODE_STATUS:1") != std::string::npos;
+        }
+        require(all_failures_propagated,
+                id + ": a raw stream serialization allocation failure was not propagated");
+    }});
+    cases.push_back({"0591_decode_long_archive_path_allocation_failures","Archive path escaping propagates output allocation failures",[](const fs::path&){
+        const std::string id = "0591_decode_long_archive_path_allocation_failures";
+        fs::path work = make_work_dir(id);
+        fs::path input = work / "input";
+        fs::path nested = input;
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        std::string component;
+        for (unsigned i = 0u; i < 49u; ++i) component += "a ";
+        component += 'z';
+        for (unsigned i = 0u; i < 6u; ++i) {
+            nested /= component;
+        }
+        fs::create_directories(nested);
+        std::string bytes(128u, '\0');
+        for (usize i = 0u; i < bytes.size(); ++i) bytes[i] = (char)i;
+        write_file(nested / "payload.bin", bytes);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=input", "--page-width=400",
+                   "--page-height=400", "--output-dir=" + pages.string(),
+                   "--prefix=long_path"}, "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "long_path");
+        require(source.size() == 1u, id + ": expected one long-path archive page");
+        std::vector<std::string> baseline_args{
+            test_executable().string(), "--decode-allocation-failure", "100000",
+            "decode", "--decoded-stdout"};
+        baseline_args.insert(baseline_args.end(), source.begin(), source.end());
+        ProcessResult baseline = run_process(
+            baseline_args, work, {}, work / "baseline.out", work / "baseline.err");
+        expect_success(baseline, id + " allocation baseline");
+        size_t count_marker = baseline.out.find("ALLOCATION_COUNT:");
+        require(count_marker != std::string::npos,
+                id + ": allocation baseline omitted its count");
+        unsigned long allocation_count = std::stoul(
+            baseline.out.substr(count_marker + std::strlen("ALLOCATION_COUNT:")));
+        require(allocation_count >= 142ul,
+                id + ": decoder allocation baseline changed before long path output");
+        const unsigned long failure_indices[] = {137ul, 142ul};
+        const unsigned long failure_sizes[] = {2048ul, 8192ul};
+        bool path_failures_propagated = true;
+        for (usize i = 0u; i < sizeof(failure_indices) / sizeof(failure_indices[0]); ++i) {
+            unsigned long failure_at = failure_indices[i];
+            std::vector<std::string> args{
+                test_executable().string(), "--decode-allocation-failure",
+                std::to_string(failure_at), "decode", "--decoded-stdout"};
+            args.insert(args.end(), source.begin(), source.end());
+            ProcessResult result = run_process(
+                args, work, {}, work / ("failure_" + std::to_string(failure_at) + ".out"),
+                work / ("failure_" + std::to_string(failure_at) + ".err"));
+            size_t failure_marker = result.out.find("FAILURE_SIZE:");
+            unsigned long failure_size = failure_marker == std::string::npos ? 0ul :
+                std::stoul(result.out.substr(
+                    failure_marker + std::strlen("FAILURE_SIZE:")));
+            path_failures_propagated = path_failures_propagated &&
+                failure_size == failure_sizes[i] &&
+                result.err.find("decode: failed to write decoded stdout") !=
+                    std::string::npos &&
+                result.out.find("DECODE_STATUS:1") != std::string::npos;
+        }
+        require(path_failures_propagated,
+                id + ": a long escaped path allocation failure was not propagated");
+    }});
+    cases.push_back({"0592_decode_rejects_page_length_beyond_scan_capacity","Decoder rejects page lengths beyond the scan capacity",[](const fs::path&){
+        const std::string id = "0592_decode_rejects_page_length_beyond_scan_capacity";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "reject an unaligned field-symbol page length");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "unaligned",
+                                   {"--page-width=80", "--page-height=80"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "unaligned");
+        require(source.size() == 1u, id + ": expected one source page");
+        MetadataTile::Values tile = extract_tile_values(source.front());
+        require(tile.page_bits > 0u && (tile.page_bits & 31u) == 0u,
+                id + ": source page length is not field-symbol aligned");
+        tile.page_bits = 1000000u;
+        makocode::ByteBuffer tile_bits, active_mask;
+        require(MetadataTile::build_tile_bits(tile, tile_bits, &active_mask),
+                id + ": could not rebuild malformed metadata tile");
+        PpmImage image = read_ppm(source.front());
+        MetadataTile::Placement placement = MetadataTile::compute_center_tile_placement(
+            image.width, image.height);
+        require(placement.valid, id + ": metadata tile placement is invalid");
+        int tile_x = (int)placement.x0 - (int)placement.offset_x;
+        int tile_y = (int)placement.y0 - (int)placement.offset_y;
+        for (u32 y = 0u; y < MetadataTile::TILE_SIDE; ++y) {
+            for (u32 x = 0u; x < MetadataTile::TILE_SIDE; ++x) {
+                usize cell = (usize)y * MetadataTile::TILE_SIDE + x;
+                if (!active_mask.data[cell]) continue;
+                u32 symbol = tile_bits.data[cell];
+                require(symbol < tile.palette_count,
+                        id + ": rebuilt metadata tile has an invalid palette symbol");
+                int pixel_x = tile_x + (int)x;
+                int pixel_y = tile_y + (int)y;
+                if (pixel_x < 0 || pixel_y < 0 || pixel_x >= (int)image.width ||
+                    pixel_y >= (int)image.height) continue;
+                usize pixel = ((usize)pixel_y * image.width + (usize)pixel_x) * 3u;
+                const PaletteColor& color = tile.palette[symbol];
+                image.pixels[pixel] = (char)color.r;
+                image.pixels[pixel + 1u] = (char)color.g;
+                image.pixels[pixel + 2u] = (char)color.b;
+            }
+        }
+        fs::path malformed = work / "unaligned.ppm";
+        write_file(malformed, "P6\n" + std::to_string(image.width) + " " +
+                               std::to_string(image.height) + "\n255\n" + image.pixels);
+        ProcessResult file_decode = run_cli(
+            work, {"decode", "--decoded-stdout", malformed.string()}, "file_decode");
+        expect_failure(file_decode, id + " file decode");
+        ProcessResult stdin_decode = run_cli(
+            work, {"decode", "--decoded-stdout"}, "stdin_decode", malformed);
+        expect_failure(stdin_decode, id + " stdin decode");
+        const std::string retry_message =
+            "decode: ECC could not repair payload; retrying adjacent small-scan geometry";
+        const std::string failure_message = "decode: ECC could not repair the payload";
+        require(file_decode.err.find(retry_message) != std::string::npos &&
+                    file_decode.err.find(failure_message) != std::string::npos &&
+                    stdin_decode.err.find(retry_message) != std::string::npos &&
+                    stdin_decode.err.find(failure_message) != std::string::npos,
+                id + ": small-scan geometry retries did not terminate with an ECC failure");
+    }});
+    cases.push_back({"0593_decode_payload_extraction_allocation_failures","Decode retries or rejects when payload extraction cannot allocate",[](const fs::path&){
+        const std::string id = "0593_decode_payload_extraction_allocation_failures";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "payload extraction allocation retry");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "extract",
+                                   {"--page-width=400", "--page-height=400"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "extract");
+        require(source.size() == 1u, id + ": expected one source page");
+        auto run_direct = [&](unsigned int forced_failures, const std::string& tag,
+                              bool file_input) {
+            fs::path out_path = work / (tag + ".out");
+            fs::path err_path = work / (tag + ".err");
+            int saved_stdin = dup(STDIN_FILENO);
+            int saved_stdout = dup(STDOUT_FILENO);
+            int saved_stderr = dup(STDERR_FILENO);
+            int in_fd = file_input ? -1 : open(source.front().c_str(), O_RDONLY);
+            int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stdin >= 0 && saved_stdout >= 0 && saved_stderr >= 0 &&
+                        (file_input || in_fd >= 0) && out_fd >= 0 && err_fd >= 0,
+                    id + ": could not prepare decoder capture");
+            if (!file_input) {
+                require(dup2(in_fd, STDIN_FILENO) >= 0,
+                        id + ": could not redirect decoder input");
+                close(in_fd);
+            }
+            require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                        dup2(err_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect decoder output");
+            close(out_fd);
+            close(err_fd);
+            std::vector<std::string> args{"--decoded-stdout"};
+            if (file_input) args.push_back(source.front());
+            std::vector<char*> argv;
+            argv.reserve(args.size());
+            for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            bool was_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            unsigned int old_forced_failures =
+                makocode_test_decode_payload_extraction_failures;
+            makocode_test_decode_payload_extraction_failures = forced_failures;
+            int status = command_decode((int)argv.size(), argv.data());
+            makocode_test_decode_payload_extraction_failures = old_forced_failures;
+            makocode_test_quiet_stderr = was_quiet;
+            std::fflush(stdout);
+            std::fflush(stderr);
+            require(dup2(saved_stdin, STDIN_FILENO) >= 0 &&
+                        dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                        dup2(saved_stderr, STDERR_FILENO) >= 0,
+                    id + ": could not restore decoder output");
+            close(saved_stdin);
+            close(saved_stdout);
+            close(saved_stderr);
+            return std::make_tuple(status, read_file(out_path), read_file(err_path));
+        };
+        std::tuple<int, std::string, std::string> retry =
+            run_direct(1u, "retry_extraction_failure", false);
+        require(std::get<0>(retry) == 0 &&
+                    std::get<1>(retry).find("payload extraction allocation retry") !=
+                        std::string::npos &&
+                    std::get<2>(retry).find(
+                        "decode: retrying without fiducial subgrid (payload header unreadable)") !=
+                        std::string::npos,
+                id + ": transient payload extraction failure did not recover on retry");
+        std::tuple<int, std::string, std::string> terminal =
+            run_direct(2u, "terminal_extraction_failure", false);
+        require(std::get<0>(terminal) == 1 &&
+                    std::get<2>(terminal).find(
+                        "decode: failed to extract payload bits") != std::string::npos,
+                id + ": repeated payload extraction failure was not rejected");
+        std::tuple<int, std::string, std::string> file_terminal =
+            run_direct(2u, "file_terminal_extraction_failure", true);
+        require(std::get<0>(file_terminal) == 1 &&
+                    std::get<2>(file_terminal) ==
+                        "decode: retrying without fiducial subgrid (payload header unreadable)\n"
+                        "decode: failed to extract payload bits\n",
+                id + ": repeated file payload extraction failure had the wrong result");
+    }});
+    cases.push_back({"0594_decode_retries_adjacent_small_scan_after_invalid_archive","Decode retries adjacent small-scan geometry after an invalid archive",[](const fs::path&){
+        const std::string id = "0594_decode_retries_adjacent_small_scan_after_invalid_archive";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "small scan adjacent geometry retry");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "small_scan",
+                                   {"--page-width=80", "--page-height=80",
+                                    "--palette", "White Black"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "small_scan");
+        require(source.size() == 1u, id + ": expected one q2 small-scan page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{"--decoded-stdout", source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        unsigned int old_invalidations = makocode_test_decode_small_scan_invalidations;
+        makocode_test_decode_small_scan_invalidations = 1u;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        makocode_test_decode_small_scan_invalidations = old_invalidations;
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string decoded = read_file(out_path);
+        std::string diagnostics = read_file(err_path);
+        require(status == 0 &&
+                    decoded.find("small scan adjacent geometry retry") != std::string::npos &&
+                    diagnostics.find(
+                        "decode: recovered archive is invalid; retrying adjacent small-scan geometry") !=
+                        std::string::npos,
+                id + ": adjacent geometry retry did not recover the valid q2 archive");
+    }});
+    cases.push_back({"0595_decode_rejects_ambiguous_metadata_free_layouts","Ambiguous validated metadata-free layouts are rejected",[](const fs::path&){
+        const std::string id = "0595_decode_rejects_ambiguous_metadata_free_layouts";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        std::string bytes(256u, '\0');
+        for (usize i = 0u; i < bytes.size(); ++i) bytes[i] = (char)(i * 37u + 11u);
+        write_file(payload, bytes);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--page-width=400", "--page-height=400",
+                   "--no-fiducials", "--no-metadata", "--palette", "White Black",
+                   "--output-dir=" + pages.string(), "--prefix=ambiguous"},
+            "encode", payload);
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "ambiguous");
+        require(source.size() == 1u, id + ": expected one metadata-free page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{
+            "--decoded-stdout", "--no-metadata", "--no-fiducials",
+            "--page-width=400", "--page-height=400", "--palette", "White Black",
+            source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        bool old_force_ambiguity = makocode_test_force_metadata_free_candidate_ambiguity;
+        makocode_test_force_metadata_free_candidate_ambiguity = true;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        makocode_test_force_metadata_free_candidate_ambiguity = old_force_ambiguity;
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string diagnostics = read_file(err_path);
+        require(status == 1 && diagnostics.find(
+                    "decode: metadata-free payload layout is ambiguous") != std::string::npos,
+                id + ": ambiguous metadata-free payload layouts were not rejected");
+    }});
+    cases.push_back({"0596_decode_restores_valid_metadata_free_candidate","Metadata-free decoding restores a prior valid archive after a bad layout",[](const fs::path&){
+        const std::string id = "0596_decode_restores_valid_metadata_free_candidate";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        std::string bytes(256u, '\0');
+        for (usize i = 0u; i < bytes.size(); ++i) bytes[i] = (char)(i * 37u + 11u);
+        write_file(payload, bytes);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--page-width=400", "--page-height=400",
+                   "--no-fiducials", "--no-metadata", "--palette", "White Black",
+                   "--output-dir=" + pages.string(), "--prefix=restore"},
+            "encode", payload);
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "restore");
+        require(source.size() == 1u, id + ": expected one metadata-free page");
+        auto run_direct = [&](bool force_restore_failure, const std::string& tag) {
+            fs::path out_path = work / (tag + ".out");
+            fs::path err_path = work / (tag + ".err");
+            int saved_stdout = dup(STDOUT_FILENO);
+            int saved_stderr = dup(STDERR_FILENO);
+            int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                    id + ": could not prepare decoder capture");
+            std::cout.flush();
+            require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                        dup2(err_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect decoder output");
+            close(out_fd);
+            close(err_fd);
+            std::vector<std::string> args{
+                "--decoded-stdout", "--no-metadata", "--no-fiducials",
+                "--page-width=400", "--page-height=400", "--palette", "White Black",
+                source.front()};
+            std::vector<char*> argv;
+            argv.reserve(args.size());
+            for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+            bool old_restore = makocode_test_force_metadata_free_candidate_restore;
+            bool old_restore_failure =
+                makocode_test_force_metadata_free_candidate_restore_failure;
+            makocode_test_force_metadata_free_candidate_restore = !force_restore_failure;
+            makocode_test_force_metadata_free_candidate_restore_failure = force_restore_failure;
+            bool was_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            int status = command_decode((int)argv.size(), argv.data());
+            makocode_test_quiet_stderr = was_quiet;
+            std::cout.flush();
+            bool hook_consumed = !makocode_test_force_metadata_free_candidate_restore &&
+                                 !makocode_test_force_metadata_free_candidate_restore_failure;
+            makocode_test_force_metadata_free_candidate_restore = old_restore;
+            makocode_test_force_metadata_free_candidate_restore_failure = old_restore_failure;
+            std::fflush(stdout);
+            std::fflush(stderr);
+            require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                        dup2(saved_stderr, STDERR_FILENO) >= 0,
+                    id + ": could not restore decoder output");
+            close(saved_stdout);
+            close(saved_stderr);
+            return std::make_tuple(status, read_file(out_path), read_file(err_path),
+                                   hook_consumed);
+        };
+        std::tuple<int, std::string, std::string, bool> restored =
+            run_direct(false, "restored_candidate");
+        std::vector<unsigned char> decoded = decode_stdout_stream(
+            std::get<1>(restored), id + " restored candidate");
+        require(std::get<0>(restored) == 0 && std::get<3>(restored) &&
+                    decoded.size() == bytes.size() &&
+                    std::memcmp(decoded.data(), bytes.data(), bytes.size()) == 0,
+                id + ": prior validated payload was not restored after the bad candidate");
+        std::tuple<int, std::string, std::string, bool> rejected =
+            run_direct(true, "rejected_candidate");
+        require(std::get<0>(rejected) == 1 && std::get<3>(rejected) &&
+                    std::get<2>(rejected).find(
+                        "decode: metadata-free payload failed ECC/archive validation") !=
+                        std::string::npos,
+                id + ": failed restoration did not reject the invalid metadata-free payload");
+    }});
+    cases.push_back({"0597_decode_rejects_corrupted_metadata_free_protected_container","Metadata-free protected decoding rejects a container whose authenticated body is damaged",[](const fs::path&){
+        const std::string id = "0597_decode_rejects_corrupted_metadata_free_protected_container";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "protected metadata-free container authentication failure");
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=" + payload.string(),
+                   "--page-width=400", "--page-height=400", "--scatter",
+                   "--no-metadata", "--no-fiducials", "--palette", "White Black",
+                   "--password-cli=protected-branch-password",
+                   "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                   "--output-dir=" + pages.string(), "--prefix=protected"},
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "protected");
+        require(source.size() == 1u, id + ": expected one metadata-free protected page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        std::cout.flush();
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{
+            "--decoded-stdout", "--no-metadata", "--no-fiducials",
+            "--page-width=400", "--page-height=400", "--palette", "White Black",
+            "--password-cli=protected-branch-password", source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        bool old_corrupt = makocode_test_corrupt_protected_container_body;
+        unsigned int old_corrupt_calls = makocode_test_corrupt_protected_container_body_calls;
+        unsigned int old_branch_calls = makocode_test_decode_no_recovery_password_failures;
+        makocode_test_corrupt_protected_container_body = true;
+        makocode_test_corrupt_protected_container_body_calls = 0u;
+        makocode_test_decode_no_recovery_password_failures = 0u;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        unsigned int corrupt_calls = makocode_test_corrupt_protected_container_body_calls;
+        unsigned int branch_calls = makocode_test_decode_no_recovery_password_failures;
+        makocode_test_corrupt_protected_container_body = old_corrupt;
+        makocode_test_corrupt_protected_container_body_calls = old_corrupt_calls;
+        makocode_test_decode_no_recovery_password_failures = old_branch_calls;
+        std::cout.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string diagnostics = read_file(err_path);
+        require(status == 1 && corrupt_calls > 0u && branch_calls > 0u &&
+                    diagnostics.find(
+                        "decode: decryption failed (password mismatch or corrupted data)") !=
+                        std::string::npos,
+                id + ": corrupted protected container was not rejected through the no-recovery password failure path");
+    }});
+    cases.push_back({"0598_decode_rejects_corrupted_protected_container_with_header_recovery","Protected decoding rejects a damaged authenticated body when metadata enables header recovery",[](const fs::path&){
+        const std::string id = "0598_decode_rejects_corrupted_protected_container_with_header_recovery";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "protected container header recovery authentication failure");
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=" + payload.string(),
+                   "--page-width=400", "--page-height=400",
+                   "--password-cli=header-recovery-branch-password",
+                   "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                   "--output-dir=" + pages.string(), "--prefix=protected"},
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "protected");
+        require(source.size() == 1u, id + ": expected one protected metadata page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        std::cout.flush();
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{
+            "--decoded-stdout", "--page-width=400", "--page-height=400",
+            "--password-cli=header-recovery-branch-password", source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        bool old_corrupt = makocode_test_corrupt_protected_container_body;
+        unsigned int old_corrupt_calls = makocode_test_corrupt_protected_container_body_calls;
+        unsigned int old_branch_calls = makocode_test_decode_header_recovery_unmasked_failures;
+        makocode_test_corrupt_protected_container_body = true;
+        makocode_test_corrupt_protected_container_body_calls = 0u;
+        makocode_test_decode_header_recovery_unmasked_failures = 0u;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        unsigned int corrupt_calls = makocode_test_corrupt_protected_container_body_calls;
+        unsigned int branch_calls = makocode_test_decode_header_recovery_unmasked_failures;
+        makocode_test_corrupt_protected_container_body = old_corrupt;
+        makocode_test_corrupt_protected_container_body_calls = old_corrupt_calls;
+        makocode_test_decode_header_recovery_unmasked_failures = old_branch_calls;
+        std::cout.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string diagnostics = read_file(err_path);
+        require(status == 1 && corrupt_calls > 0u && branch_calls > 0u &&
+                    diagnostics.find(
+                        "decode: decryption failed (password mismatch or corrupted data)") !=
+                        std::string::npos,
+                id + ": corrupted protected container was not rejected through header-recovery unmasked fallback");
+    }});
+    cases.push_back({"0599_decode_recovers_unmasked_payload_after_container_candidate","Header recovery keeps a valid unmasked payload when a container candidate cannot be opened",[](const fs::path&){
+        const std::string id = "0599_decode_recovers_unmasked_payload_after_container_candidate";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        const std::string expected = "unmasked payload survives failed container candidate recovery";
+        write_file(payload, expected);
+        ProcessResult encoded = run_cli(
+            work, {"encode", "--input=" + payload.string(),
+                   "--page-width=400", "--page-height=400",
+                   "--output-dir=" + pages.string(), "--prefix=plain"},
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "plain");
+        require(source.size() == 1u, id + ": expected one metadata page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        std::cout.flush();
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{
+            "--decoded-stdout", "--page-width=400", "--page-height=400",
+            "--password-cli=unmasked-recovery-password", source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        bool old_candidate = makocode_test_force_header_recovery_unmasked_container_candidate;
+        unsigned int old_successes = makocode_test_decode_header_recovery_unmasked_successes;
+        makocode_test_force_header_recovery_unmasked_container_candidate = true;
+        makocode_test_decode_header_recovery_unmasked_successes = 0u;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        unsigned int successes = makocode_test_decode_header_recovery_unmasked_successes;
+        makocode_test_force_header_recovery_unmasked_container_candidate = old_candidate;
+        makocode_test_decode_header_recovery_unmasked_successes = old_successes;
+        std::cout.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string decoded = read_file(out_path);
+        std::string diagnostics = read_file(err_path);
+        require(status == 0 && successes > 0u &&
+                    decoded.find(expected) != std::string::npos &&
+                    diagnostics.find("decode: warning: payload was not encrypted; password ignored") !=
+                        std::string::npos,
+                id + ": valid unmasked payload was not recovered through the header-recovery fallback");
+    }});
+    cases.push_back({"0600_decode_reports_unsupported_payload_format","Decode reports the unsupported payload format after successful extraction",[](const fs::path&){
+        const std::string id = "0600_decode_reports_unsupported_payload_format";
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        write_file(payload, "unsupported payload format guard");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "source",
+                                   {"--page-width=400", "--page-height=400"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "source");
+        require(source.size() == 1u, id + ": expected one encoded page");
+        fs::path out_path = work / "decode.out";
+        fs::path err_path = work / "decode.err";
+        int saved_stdout = dup(STDOUT_FILENO);
+        int saved_stderr = dup(STDERR_FILENO);
+        int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                id + ": could not prepare decoder capture");
+        std::cout.flush();
+        require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                    dup2(err_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect decoder output");
+        close(out_fd);
+        close(err_fd);
+        std::vector<std::string> args{
+            "--decoded-stdout", "--page-width=400", "--page-height=400",
+            source.front()};
+        std::vector<char*> argv;
+        argv.reserve(args.size());
+        for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+        bool old_force = makocode_test_force_unsupported_payload_format;
+        makocode_test_force_unsupported_payload_format = true;
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        int status = command_decode((int)argv.size(), argv.data());
+        makocode_test_quiet_stderr = was_quiet;
+        bool hook_consumed = !makocode_test_force_unsupported_payload_format;
+        makocode_test_force_unsupported_payload_format = old_force;
+        std::fflush(stdout);
+        std::fflush(stderr);
+        require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                    dup2(saved_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore decoder output");
+        close(saved_stdout);
+        close(saved_stderr);
+        std::string diagnostics = read_file(err_path);
+        require(status == 1 && hook_consumed &&
+                    diagnostics.find(
+                        "decode: unsupported payload format; expected version-zero field symbols") !=
+                        std::string::npos,
+                id + ": unsupported payload format was not rejected after extraction");
+    }});
+    cases.push_back({"0601_decode_propagates_nonindexed_erasure_map_allocation_failure","Metadata-free decoding reports a failed append to the field-symbol erasure map",[](const fs::path&){
+        const std::string id = "0601_decode_propagates_nonindexed_erasure_map_allocation_failure";
+        const char palette_text[] = "White Black Cyan Magenta Yellow #FF0000";
+        const u32 width = 220u, height = 220u;
+        fs::path work = make_work_dir(id);
+        fs::path payload = work / "payload.bin";
+        fs::path pages = work / "pages";
+        fs::create_directories(pages);
+        generate_bytes(work, payload, 700u, 601u, "payload");
+        ProcessResult encoded = run_cli(
+            work, encode_file_args(payload, pages, "source",
+                                   {"--page-width=220", "--page-height=220",
+                                    "--no-fiducials", "--no-metadata", "--palette",
+                                    palette_text, "--ecc=3.5"}),
+            "encode");
+        expect_success(encoded, id + " encode");
+        std::vector<std::string> source = ppm_paths(pages, "source");
+        require(source.size() == 1u, id + ": expected one marker-free page");
+        std::vector<std::string> decode_args{
+            "decode", "--decoded-stdout", "--no-metadata", "--no-fiducials",
+            "--page-width=220", "--page-height=220", "--palette", palette_text,
+            source.front()};
+        ProcessResult control = run_cli(work, decode_args, "control_decode");
+        expect_success(control, id + " control decode");
+        std::string expected = read_file(payload);
+        check_decoded(control.out,
+                      std::vector<unsigned char>(expected.begin(), expected.end()),
+                      0.0, id + " control decode");
+
+        ImageMappingConfig mapping;
+        require(image_mapping_set_palette_text(mapping, palette_text,
+                                               sizeof(palette_text) - 1u, "test") &&
+                    image_mapping_build_custom_palette(mapping, "test"),
+                id + ": could not build the marker-free palette");
+        mapping.page_width_pixels = width;
+        mapping.page_width_set = true;
+        mapping.page_height_pixels = height;
+        mapping.page_height_set = true;
+        makocode::ByteBuffer ppm, frame_bits, frame_erasures;
+        require(read_entire_file(source.front().c_str(), ppm),
+                id + ": could not read the marker-free page");
+        u64 frame_bit_count = 0u, page_capacity_bits = 0u;
+        PpmParserState state;
+        MetadataTile::Values recovered_values;
+        makocode::PaletteSymbolPageSalt page_salt;
+        u32 previous_spacing = g_fiducial_defaults.spacing_pixels;
+        g_fiducial_defaults.spacing_pixels = 0u;
+        bool recovered = recover_metadata_free_single_page(
+            ppm, mapping, true, frame_bits, frame_erasures, frame_bit_count,
+            page_capacity_bits, state, recovered_values, &page_salt);
+        g_fiducial_defaults.spacing_pixels = previous_spacing;
+        require(recovered && frame_bit_count > 0u &&
+                    frame_erasures.size == frame_bit_count / 32u &&
+                    frame_erasures.size > 0u && !state.has_encoded_tile &&
+                    !state.has_page_bits && !state.has_page_index,
+                id + ": marker-free recovery did not produce a non-indexed erasure map");
+
+        auto run_direct = [&](unsigned long failure_at, bool record_allocations,
+                              const std::string& tag) {
+            fs::path out_path = work / (tag + ".out");
+            fs::path err_path = work / (tag + ".err");
+            int saved_stdout = dup(STDOUT_FILENO);
+            int saved_stderr = dup(STDERR_FILENO);
+            int out_fd = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int err_fd = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stdout >= 0 && saved_stderr >= 0 && out_fd >= 0 && err_fd >= 0,
+                    id + ": could not prepare decoder output capture");
+            std::cout.flush();
+            std::fflush(stderr);
+            require(dup2(out_fd, STDOUT_FILENO) >= 0 &&
+                        dup2(err_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect decoder output");
+            close(out_fd);
+            close(err_fd);
+            std::vector<std::string> args(decode_args.begin() + 1, decode_args.end());
+            std::vector<char*> argv;
+            argv.reserve(args.size());
+            for (std::string& arg : args) argv.push_back(arg.data());
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = failure_at;
+            bool old_record_allocations = record_platform_allocation_sizes;
+            record_platform_allocation_sizes = record_allocations;
+            if (record_allocations) platform_allocation_sizes.clear();
+            bool old_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            int status = command_decode((int)argv.size(), argv.data());
+            makocode_test_quiet_stderr = old_quiet;
+            record_platform_allocation_sizes = old_record_allocations;
+            unsigned long failed_size = minify_allocation_failure_size;
+            minify_allocation_failure_at = 0ul;
+            std::fflush(stdout);
+            std::fflush(stderr);
+            require(dup2(saved_stdout, STDOUT_FILENO) >= 0 &&
+                        dup2(saved_stderr, STDERR_FILENO) >= 0,
+                    id + ": could not restore decoder output");
+            close(saved_stdout);
+            close(saved_stderr);
+            return std::make_tuple(status, failed_size, read_file(err_path));
+        };
+        std::tuple<int, unsigned long, std::string> allocation_baseline =
+            run_direct(0ul, true, "allocation_baseline");
+        require(std::get<0>(allocation_baseline) == 0,
+                id + ": in-process allocation baseline decode failed");
+        usize required_frame_bytes = (usize)((frame_bit_count + 7u) / 8u);
+        usize expected_assembly_capacity = 64u;
+        while (expected_assembly_capacity < required_frame_bytes) {
+            expected_assembly_capacity *= 2u;
+        }
+        std::vector<unsigned long> assembly_candidate_failures;
+        for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+            if (platform_allocation_sizes[i] == expected_assembly_capacity) {
+                assembly_candidate_failures.push_back((unsigned long)i + 1ul);
+            }
+        }
+        require(!assembly_candidate_failures.empty(),
+                id + ": no recorded allocation matched the bitstream assembly capacity");
+        bool assembly_failure_reported = false;
+        unsigned long assembly_failure_size = 0ul;
+        for (unsigned long failure_at : assembly_candidate_failures) {
+            std::tuple<int, unsigned long, std::string> failure =
+                run_direct(failure_at, false,
+                           "assembly_failure_" + std::to_string(failure_at));
+            if (std::get<2>(failure).find(
+                    "decode: failed to assemble bitstream") != std::string::npos) {
+                assembly_failure_reported = std::get<0>(failure) == 1;
+                assembly_failure_size = std::get<1>(failure);
+                break;
+            }
+        }
+        require(assembly_failure_reported &&
+                    assembly_failure_size == expected_assembly_capacity,
+                id + ": failed bitstream append was not reported at its allocation site");
+        usize required_erasure_bytes = frame_erasures.size;
+        usize expected_allocation_size = 64u;
+        while (expected_allocation_size < required_erasure_bytes) {
+            expected_allocation_size *= 2u;
+        }
+        std::vector<unsigned long> candidate_failures;
+        for (usize i = 0u; i < platform_allocation_sizes.size(); ++i) {
+            if (platform_allocation_sizes[i] == expected_allocation_size) {
+                candidate_failures.push_back((unsigned long)i + 1ul);
+            }
+        }
+        require(!candidate_failures.empty(),
+                id + ": no recorded allocation matched the erasure-map append size");
+        bool append_failure_reported = false;
+        unsigned long append_failure_size = 0ul;
+        for (unsigned long failure_at : candidate_failures) {
+            std::tuple<int, unsigned long, std::string> failure =
+                run_direct(failure_at, false,
+                           "allocation_failure_" + std::to_string(failure_at));
+            if (std::get<2>(failure).find(
+                    "decode: failed to allocate field-symbol erasure map") !=
+                std::string::npos) {
+                append_failure_reported = std::get<0>(failure) == 1;
+                append_failure_size = std::get<1>(failure);
+                break;
+            }
+        }
+        require(append_failure_reported && append_failure_size == expected_allocation_size,
+                id + ": failed erasure-map append was not reported at its allocation site");
+    }});
     cases.push_back({"0113_footer_features","Footer wrapping, page selection, over-barcode ECC, and page bounds",[](const fs::path&){footer_features_case();}});
     cases.push_back({"0103_rs_erasures","RS erasure decoder enforces mixed correction boundaries",[](const fs::path&){rs_erasures_case();}});
     cases.push_back({"0104_canonical_tile","Canonical center tile reserves ECC and page capacity",[](const fs::path&){canonical_tile_case();}});
@@ -18412,6 +19713,23 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 4 && std::strcmp(argv[1], "--decode-default-palette-profile") == 0) {
+        makocode_test_force_default_palette_profile = true;
+        int command_index = std::strcmp(argv[2], "decode") == 0 ? 3 : 2;
+        return command_decode(argc - command_index, argv + command_index);
+    }
+    if (argc >= 4 && std::strcmp(argv[1], "--decode-allocation-failure") == 0) {
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = std::strtoul(argv[2], nullptr, 10);
+        int command_index = argc >= 4 && std::strcmp(argv[3], "decode") == 0 ? 4 : 3;
+        int status = command_decode(argc - command_index, argv + command_index);
+        std::cout << "DECODE_STATUS:" << status
+                  << " ALLOCATION_COUNT:" << minify_allocation_count
+                  << " FAILURE_SIZE:" << minify_allocation_failure_size << '\n';
+        minify_allocation_failure_at = 0ul;
+        return 0;
+    }
     if (argc >= 3 && std::strcmp(argv[1], "--decode-password-allocation-failure") == 0) {
         minify_allocation_count=0ul;minify_allocation_failure_at=1ul;
         return command_decode(argc-2,argv+2);
@@ -18604,6 +19922,17 @@ int main(int argc, char** argv) {
                        test.id == "0237_page_filename_rejects_suffix_allocation_failure" ||
                        test.id == "0240_bits_per_page_rejects_fiducial_mask_allocation_failure" ||
                        test.id == "0061_cli_decoder_paths" ||
+                       test.id == "0587_decode_retries_transient_marker_free_allocation_failure" ||
+                       test.id == "0588_decode_assembly_allocation_failures" ||
+                       test.id == "0593_decode_payload_extraction_allocation_failures" ||
+                       test.id == "0594_decode_retries_adjacent_small_scan_after_invalid_archive" ||
+                       test.id == "0595_decode_rejects_ambiguous_metadata_free_layouts" ||
+                       test.id == "0596_decode_restores_valid_metadata_free_candidate" ||
+                       test.id == "0597_decode_rejects_corrupted_metadata_free_protected_container" ||
+                       test.id == "0598_decode_rejects_corrupted_protected_container_with_header_recovery" ||
+                       test.id == "0599_decode_recovers_unmasked_payload_after_container_candidate" ||
+                       test.id == "0600_decode_reports_unsupported_payload_format" ||
+                       test.id == "0601_decode_propagates_nonindexed_erasure_map_allocation_failure" ||
                        test.id == "0129_stealth_container_lengths" ||
                        test.id == "0136_chacha20_poly1305_vectors" ||
                        test.id == "0137_secure_random_padding" ||
