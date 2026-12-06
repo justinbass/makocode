@@ -12243,6 +12243,225 @@ static std::vector<TestCase> build_cases() {
                 id + ": could not target the payload rank-map allocation");
     }});
     cases.push_back({"0059_minify_literals","Minify preserves source literals and directives",[](const fs::path&){minify_literals_case();}});
+    cases.push_back({"0602_minify_uncovered_regions", "Minify validates options and propagates I/O and allocation failures", [](const fs::path&) {
+        const std::string id = "0602_minify_uncovered_regions";
+        fs::path work = make_work_dir(id);
+        fs::path source = work / "source.cpp";
+        write_file(source, "int value;\n");
+
+        auto run_minify = [&](const fs::path& directory,
+                              const std::vector<std::string>& minify_args,
+                              const std::string& tag,
+                              const std::map<std::string, std::string>& env,
+                              unsigned long allocation_failure_at) {
+            std::vector<std::string> command{test_executable().string()};
+            if (allocation_failure_at) {
+                command.push_back("--minify-allocation-failure");
+                command.push_back(std::to_string(allocation_failure_at));
+            } else {
+                command.push_back("--minify-command");
+            }
+            command.insert(command.end(), minify_args.begin(), minify_args.end());
+            return run_process(command, directory, {}, directory / (tag + ".out"),
+                               directory / (tag + ".err"), env, 5000ul);
+        };
+        auto has_message = [](const ProcessResult& result, const std::string& message) {
+            return result.out.find(message) != std::string::npos ||
+                   result.err.find(message) != std::string::npos;
+        };
+        auto expect_minify_failure = [&](const std::vector<std::string>& args,
+                                         const std::string& tag,
+                                         const std::string& message) {
+            ProcessResult result = run_minify(work, args, tag, {}, 0ul);
+            expect_failure(result, id + " " + tag);
+            require(has_message(result, message), id + ": " + tag + " diagnostic changed");
+        };
+        auto expect_allocation_failure = [&](const fs::path& directory,
+                                             const std::vector<std::string>& args,
+                                             unsigned long allocation_failure_at,
+                                             const std::string& tag,
+                                             const std::string& message) {
+            ProcessResult result = run_minify(directory, args, tag, {}, allocation_failure_at);
+            expect_success(result, id + " " + tag + " allocation mode");
+            require(has_message(result, message),
+                    id + ": " + tag + " allocation diagnostic changed");
+        };
+
+        ProcessResult equals_options = run_minify(
+            work, {"source.cpp", "--width=240", "--height=80", "--output=equals.cpp"},
+            "equals_options", {}, 0ul);
+        expect_success(equals_options, id + " equals-form options");
+        require(fs::exists(work / "equals.cpp") && fs::exists(work / "equals_0000.ppm"),
+                id + ": equals-form output path was not used");
+
+        fs::path dotted_input_dir = work / "dir.with.dot";
+        fs::create_directories(dotted_input_dir);
+        write_file(dotted_input_dir / "source", "int dotted;\n");
+        ProcessResult dotted_input = run_minify(
+            work, {"dir.with.dot/source", "--width", "240", "--height", "80"},
+            "dotted_input", {}, 0ul);
+        expect_success(dotted_input, id + " dotted input directory");
+        require(fs::exists(dotted_input_dir / "source_minified.cpp") &&
+                    fs::exists(dotted_input_dir / "source_minified_0000.ppm"),
+                id + ": dotted input directory changed the derived output path");
+
+        fs::path dotted_output_dir = work / "out.with.dot";
+        fs::create_directories(dotted_output_dir);
+        ProcessResult dotted_output = run_minify(
+            work, {"source.cpp", "--width=240", "--height=80",
+                   "--output=out.with.dot/result"},
+            "dotted_output", {}, 0ul);
+        expect_success(dotted_output, id + " dotted output directory");
+        require(fs::exists(dotted_output_dir / "result") &&
+                    fs::exists(dotted_output_dir / "result_0000.ppm"),
+                id + ": dotted output directory changed the PPM prefix");
+
+        const std::string original_source = read_file(source);
+        expect_minify_failure({"source.cpp", "--width", "240", "--height", "80",
+                               "--output", "source.cpp"},
+                              "same_input_output", "minify: input and output paths must differ");
+        require(read_file(source) == original_source, id + ": same-path rejection changed input");
+
+        expect_minify_failure({"source.cpp", "--width", "240", "--height", "80", "--bogus"},
+                              "unknown_option", "minify: unrecognized option");
+        expect_minify_failure({"source.cpp", "--width=", "--height", "80"},
+                              "empty_width", "minify: option requires a non-empty value");
+        expect_minify_failure({"source.cpp", "--width"},
+                              "missing_width_value", "minify: option requires a value");
+        expect_minify_failure({"source.cpp", "--output"},
+                              "missing_output_value", "minify: --output requires a value");
+        expect_minify_failure({"source.cpp", "--width", "240", "--width", "241",
+                               "--height", "80"},
+                              "duplicate_width", "minify: --width may only be specified once");
+        expect_minify_failure({"source.cpp", "--width", "240", "--height", "80",
+                               "--height", "81"},
+                              "duplicate_height", "minify: --height may only be specified once");
+        expect_minify_failure({"source.cpp", "--width", "240", "--height", "80",
+                               "--output", "first.cpp", "--output", "second.cpp"},
+                              "duplicate_output", "minify: --output may only be specified once");
+        expect_minify_failure({"source.cpp", "--width", "0", "--height", "80"},
+                              "zero_width", "minify: width and height must be positive 32-bit integers");
+        expect_minify_failure({"source.cpp", "--width", "240", "--height", "4294967296"},
+                              "large_height", "minify: width and height must be positive 32-bit integers");
+
+        expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80",
+                                         "--output", "explicit.cpp"},
+                                  1ul, "explicit_output_allocation",
+                                  "minify: failed to build output path");
+        expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80"},
+                                  2ul, "page_prefix_allocation",
+                                  "minify: failed to build page filename prefix");
+
+        fs::create_directories(work / "d.with.dot");
+        std::string long_no_extension = "d.with.dot/" + std::string(45u, 'a');
+        write_file(work / long_no_extension, "int long_name;\n");
+        expect_allocation_failure(work, {long_no_extension, "--width", "240", "--height", "80"},
+                                  2ul, "minified_suffix_allocation",
+                                  "minify: failed to build output path");
+        std::string long_extension = std::string(45u, 'b') + "." + std::string(20u, 'c');
+        write_file(work / long_extension, "int long_extension;\n");
+        expect_allocation_failure(work, {long_extension, "--width", "240", "--height", "80"},
+                                  2ul, "input_extension_allocation",
+                                  "minify: failed to build output path");
+        std::string no_dot_growth = "d.with.dot/" + std::string(41u, 'd');
+        write_file(work / no_dot_growth, "int no_dot;\n");
+        expect_allocation_failure(work, {no_dot_growth, "--width", "240", "--height", "80"},
+                                  2ul, "default_extension_allocation",
+                                  "minify: failed to build output path");
+        std::string nul_growth = std::string(51u, 'e') + ".cpp";
+        write_file(work / nul_growth, "int nul_growth;\n");
+        expect_allocation_failure(work, {nul_growth, "--width", "240", "--height", "80"},
+                                  2ul, "output_terminator_allocation",
+                                  "minify: failed to build output path");
+
+        expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80"},
+                                  3ul, "source_buffer_allocation",
+                                  "minify: failed to read input file");
+        ProcessResult read_error = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80"},
+            "read_error", {{"MAKOCODE_TEST_FAIL_NEXT_READ", "1"}}, 0ul);
+        expect_failure(read_error, id + " directory read error");
+        require(has_message(read_error, "minify: failed to read input file"),
+                id + ": directory read error diagnostic changed");
+        ProcessResult close_error = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80"},
+            "close_error", {{"MAKOCODE_TEST_FAIL_NEXT_CLOSE", "1"}}, 0ul);
+        expect_failure(close_error, id + " input close error");
+        require(has_message(close_error, "minify: failed to read input file"),
+                id + ": input close error diagnostic changed");
+
+        fs::path quoted = work / "quoted.cpp";
+        write_file(quoted, "\"text\"");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  4ul, "string_open_quote_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "'x'");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  4ul, "char_open_quote_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "\"" + std::string(64u, 'a') + "\"");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  5ul, "string_body_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "\"" + std::string(62u, 'a') + "\\x\"");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  5ul, "string_escape_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "'" + std::string(64u, 'a') + "'");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  5ul, "char_body_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "'" + std::string(62u, 'a') + "\\x'");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  5ul, "char_escape_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "// comment\nint value;\n");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  4ul, "line_comment_newline_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "/* comment\n*/int value;\n");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  4ul, "block_comment_newline_allocation",
+                                  "minify: failed to strip comments");
+        write_file(quoted, "/* first lines\n*/int value;\n");
+        ProcessResult multiline_comment = run_minify(
+            work, {"quoted.cpp", "--width", "240", "--height", "80"},
+            "multiline_comment", {}, 0ul);
+        expect_success(multiline_comment, id + " multiline block comment");
+        require(read_file(work / "quoted_minified.cpp") == "int value;",
+                id + ": multiline block comment changed minified source");
+
+        write_file(quoted, "#define MINIFY_VALUE 1\n");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  5ul, "preprocessor_marker_allocation",
+                                  "minify: failed to compact whitespace");
+        write_file(quoted, std::string(64u, 'a') + "\n");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  7ul, "newline_compaction_allocation",
+                                  "minify: failed to compact whitespace");
+        write_file(quoted, std::string(64u, 'a') + " ");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  7ul, "space_compaction_allocation",
+                                  "minify: failed to compact whitespace");
+        write_file(quoted, "#" + std::string(63u, 'a') + "\n");
+        expect_allocation_failure(work, {"quoted.cpp", "--width", "240", "--height", "80"},
+                                  7ul, "preprocessor_newline_allocation",
+                                  "minify: failed to compact whitespace");
+
+        expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80",
+                                         "--output", "page.cpp"},
+                                  7ul, "ppm_path_allocation",
+                                  "minify: failed to write PPM output");
+        ProcessResult ppm_write_error = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "partial.cpp"},
+            "ppm_partial_write", {{"MAKOCODE_TEST_FAIL_FILE_WRITE_AT", "2"}}, 0ul);
+        expect_failure(ppm_write_error, id + " partial PPM write failure");
+        require(has_message(ppm_write_error, "minify: failed to write PPM output"),
+                id + ": partial PPM write diagnostic changed");
+        require(fs::exists(work / "partial.cpp") && !fs::exists(work / "partial_0000.ppm"),
+                id + ": failed PPM output left a partial page behind");
+    }});
     cases.push_back({"0061_cli_decoder_paths","Decoder image paths, LZMA, and match finder behavior",[](const fs::path&){cli_decoder_paths_case();}});
     cases.push_back({"0586_decode_option_validation","Decode option parsing rejects invalid and duplicate values",[](const fs::path&){
         const std::string id = "0586_decode_option_validation";
@@ -19773,9 +19992,17 @@ int main(int argc, char** argv) {
     }
     if (argc >= 2 && std::strcmp(argv[1], "--minify-allocation-failure") == 0) {
         minify_allocation_count=0;minify_allocation_failure_at=argc>2?std::strtoul(argv[2],nullptr,10):3ul;
+        if (argc > 3) {
+            return command_minify(argc - 3, argv + 3) == 1 ? 0 : 1;
+        }
         char source_path[]="makocode.cpp",width_option[]="--width",width_value[]="240",height_option[]="--height",height_value[]="80";
         char* args[]={source_path,width_option,width_value,height_option,height_value};
         return command_minify(5,args)==1?0:1;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--minify-command") == 0) {
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 0ul;
+        return command_minify(argc - 2, argv + 2);
     }
     if (argc >= 2 && std::strcmp(argv[1], "--encode-filler-random-failure") == 0) {
         struct rlimit saved_limit = {};

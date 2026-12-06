@@ -75,6 +75,13 @@ extern "C" void makocode_platform_free(void* ptr) {
 }
 
 extern "C" ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count) {
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_FAIL_NEXT_READ")) {
+        ::unsetenv("MAKOCODE_TEST_FAIL_NEXT_READ");
+        errno = EIO;
+        return -1;
+    }
+#endif
     ssize_t result;
     do {
         result = ::read(fd, buffer, count);
@@ -87,6 +94,16 @@ extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t 
     if (fd > STDERR_FILENO && ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE")) {
         errno = ENOSPC;
         return -1;
+    }
+    const char* fail_write_at = ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE_AT");
+    if (fd > STDERR_FILENO && fail_write_at) {
+        static unsigned long file_write_count = 0ul;
+        file_write_count += 1ul;
+        unsigned long requested_write = ::strtoul(fail_write_at, nullptr, 10);
+        if (requested_write && file_write_count == requested_write) {
+            errno = ENOSPC;
+            return -1;
+        }
     }
 #endif
     ssize_t result;
