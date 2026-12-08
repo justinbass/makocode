@@ -63,6 +63,9 @@ unsigned int makocode_test_decode_header_recovery_unmasked_successes=0u;
 static volatile sig_atomic_t test_password_sigtstp_received = 0;
 bool makocode_test_force_unsupported_payload_format=false;
 bool makocode_test_force_default_palette_profile=false;
+bool makocode_test_fail_fit_metadata_tile_build=false;
+bool makocode_test_fail_later_page_metadata_tile_build=false;
+unsigned int makocode_test_later_page_metadata_tile_failures=0u;
 namespace makocode { bool makocode_test_fail_stealth_random=false; }
 unsigned int makocode_test_archive_add_file_calls=0u;
 unsigned int makocode_test_archive_add_file_fail_at=0u;
@@ -5232,6 +5235,15 @@ static void cli_decoder_paths_case(){
             "archive extraction followed an output-directory symlink");
     require(!fs::exists(symlink_target/"escape.txt"),
             "archive extraction wrote through an output-directory symlink");
+    ArchiveBuildContext nested_symlink_escape;
+    require(archive_init(nested_symlink_escape)&&
+                archive_add_file(nested_symlink_escape,"linked/new/escape.txt",secret_contents,sizeof(secret_contents))&&
+                archive_finalize(nested_symlink_escape),
+            "nested symlink archive setup failed");
+    require(!unpack_archive_to_directory(nested_symlink_escape.buffer,archive_out.c_str()),
+            "archive extraction followed a symlink while preparing nested output directories");
+    require(!fs::exists(symlink_target/"new"),
+            "archive extraction created directories through an output-directory symlink");
     fs::path linked_output=work/"linked_output";
     fs::create_symlink(symlink_target,linked_output);
     ArchiveBuildContext root_symlink_archive;
@@ -14543,6 +14555,20 @@ static std::vector<TestCase> build_cases() {
         require(requested_ratio == 5.0 && parity == 214u,
                 "0463: ECC fill did not use the configured maximum ratio");
     }});
+    cases.push_back({"0607_ecc_fill_doubles_until_feasible","ECC fill recovery doubles the minimum until the only feasible upper candidate",[](const fs::path&){
+        ImageMappingConfig mapping;
+        PageFooterConfig footer;
+        double ratio = -1.0, requested_ratio = -1.0;
+        u16 block_data = 0u, parity = 0u;
+        u64 frame_bits = 0u, bits_needed = 0u, page_count = 0u;
+        require(find_best_ecc_fill(256u, 0.01, 5.0, mapping, footer,
+                                   0u, 80u, true, false, 0.0, 0.0, 105u, false,
+                                   ratio, requested_ratio, block_data, parity,
+                                   frame_bits, bits_needed, page_count, 0u, 1u),
+                "0607: ECC fill did not recover after several infeasible doubled candidates");
+        require(requested_ratio == 5.0 && parity == 214u,
+                "0607: ECC fill did not evaluate the only feasible upper-bound candidate");
+    }});
     cases.push_back({"0464_ecc_fill_rejects_fixed_page_overflow","ECC fill candidate rejects a frame that cannot fit fixed dimensions",[](const fs::path&){
         ImageMappingConfig mapping;
         PageFooterConfig footer;
@@ -14588,10 +14614,21 @@ static std::vector<TestCase> build_cases() {
                                              0u, 0u, 2u, false, 0u, 1u),
                 "0468: ECC fill accepted an invalid overlay fraction");
         require(!evaluate_ecc_fill_candidate(1u, 0.01, mapping, footer,
+                                             640u, 640u, false, false,
+                                             0.0, -0.1, candidate,
+                                             0u, 0u, 2u, false, 0u, 1u),
+                "0468: ECC fill accepted a negative overlay fraction");
+        require(!evaluate_ecc_fill_candidate(1u, 0.01, mapping, footer,
                                              80u, 80u, false, false,
                                              0.0, 0.0, candidate,
                                              0u, 0u, 2u, false, 0u, 0u),
                 "0468: ECC fill accepted a zero overlay denominator");
+        require(!evaluate_ecc_fill_candidate(1u, 0.01, mapping, footer,
+                                             640u, 640u, false, false,
+                                             0.0, 0.0, candidate,
+                                             0u, 0u, 2u, false,
+                                             U64_MAX_VALUE, U64_MAX_VALUE - 1u),
+                "0468: ECC fill accepted an overlay numerator larger than its denominator");
     }});
     cases.push_back({"0469_overwrite_budget_rejects_insufficient_parity","Overwrite budget rejects an error and erasure budget beyond parity",[](const fs::path&){
         ImageMappingConfig mapping;
@@ -14629,6 +14666,53 @@ static std::vector<TestCase> build_cases() {
                                           &minimum_parity, true) &&
                     minimum_parity == 1u,
                 "0469: overwrite budget failed to report required parity on success");
+        makocode::EccSummary overlong_block = summary;
+        overlong_block.block_data_symbols = 254u;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           overlong_block, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted data and parity beyond the profile length");
+        makocode::EccSummary inconsistent_enabled_flag = summary;
+        inconsistent_enabled_flag.enabled = false;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           inconsistent_enabled_flag, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted a disabled summary with parity");
+        makocode::EccSummary mismatched_unknown_budget = summary;
+        mismatched_unknown_budget.unknown_error_budget = 1u;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           mismatched_unknown_budget, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted mismatched unknown error budgets");
+        makocode::EccSummary mismatched_overlay_budget = summary;
+        mismatched_overlay_budget.overlay_erasure_budget = 0u;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           mismatched_overlay_budget, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted mismatched overlay erasure budgets");
+        require(validate_overwrite_budget(mapping, frame, 32u,
+                                          80u, 80u, 80u, 6400u, 1u,
+                                          summary, 0.0, 0u, 1u,
+                                          nullptr, true),
+                "0469: overwrite budget rejected a null optional output pointer");
+        makocode::EccSummary missing_block_count = summary;
+        missing_block_count.block_count = 0u;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           missing_block_count, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted an empty ECC block count");
+        makocode::EccSummary missing_original_bytes = summary;
+        missing_original_bytes.original_bytes = 0u;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           missing_original_bytes, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted zero original bytes");
         ImageMappingConfig custom_mapping;
         custom_mapping.palette_set = true;
         custom_mapping.custom_palette_valid = true;
@@ -14662,6 +14746,23 @@ static std::vector<TestCase> build_cases() {
         summary.block_count = 1u;
         summary.original_bytes = 1u;
         u16 minimum_parity = 0u;
+        makocode::EccSummary non_palette_stream = summary;
+        non_palette_stream.palette_symbol_stream = false;
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           non_palette_stream, 0.0, 0u, 0u,
+                                           &minimum_parity, true),
+                "0470: overwrite budget accepted a non-palette symbol stream");
+        require(!validate_overwrite_budget(mapping, frame, 0u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           summary, 0.0, 0u, 0u,
+                                           &minimum_parity, true),
+                "0470: overwrite budget accepted an empty frame");
+        require(!validate_overwrite_budget(mapping, frame, 32u,
+                                           80u, 80u, 80u, 0u, 1u,
+                                           summary, 0.0, 0u, 0u,
+                                           &minimum_parity, true),
+                "0470: overwrite budget accepted a page with zero bit capacity");
         require(!validate_overwrite_budget(mapping, frame, 1u,
                                            80u, 80u, 80u, 3u,
                                            U64_MAX_VALUE / 3u + 1u,
@@ -14687,6 +14788,82 @@ static std::vector<TestCase> build_cases() {
                                      true, false, width, height,
                                      nullptr, 0.0, 0u, 0u),
                 "0471: page fitting accepted a palette without metadata contrast");
+    }});
+    cases.push_back({"0604_fit_dimensions_rejects_metadata_tile_failure","Page fitting rejects a failed metadata tile build",[](const fs::path&){
+        makocode::PaletteSymbolProfile profile;
+        require(makocode::palette_symbol_profile(2u, profile),
+                "0604: profile initialization failed");
+        const u8 payload[] = {0x5Au};
+        makocode::ByteBuffer encoded;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                        0.05, 0u, 0u, 0, 0u,
+                                                        encoded, summary),
+                "0604: payload encoding failed");
+        ImageMappingConfig mapping;
+        PageFooterConfig footer;
+        u32 width = 0u, height = 80u;
+        metadata_tile_build_call_count = 0u;
+        bool baseline = fit_page_dimensions(mapping, footer, (u64)encoded.size * 8u,
+                                             true, false, width, height, &summary,
+                                             0.0, summary.unknown_error_budget,
+                                             summary.overlay_erasure_budget);
+        u32 baseline_width = width;
+        require(baseline && baseline_width >= MetadataTile::TILE_MARKER_WIDTH,
+                "0604: baseline fit did not accept a valid width");
+        metadata_tile_build_call_count = 0u;
+        makocode_test_fail_fit_metadata_tile_build = true;
+        width = 0u;
+        height = 80u;
+        bool failed_fit = fit_page_dimensions(mapping, footer,
+                                              (u64)encoded.size * 8u,
+                                              true, false, width, height, &summary,
+                                              0.0, summary.unknown_error_budget,
+                                              summary.overlay_erasure_budget);
+        makocode_test_fail_fit_metadata_tile_build = false;
+        metadata_tile_build_call_count = 0u;
+        require(!failed_fit,
+                "0604: fitter accepted dimensions after every metadata tile build failed");
+    }});
+    cases.push_back({"0605_page_layout_rejects_later_metadata_tile_failure","Page layout rejects a failed later-page metadata tile",[](const fs::path&){
+        makocode::PaletteSymbolProfile profile;
+        require(makocode::palette_symbol_profile(2u, profile),
+                "0605: profile initialization failed");
+        std::vector<u8> payload(4096u, 0x5Au);
+        makocode::ByteBuffer encoded;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_encode_stream(profile, payload.data(), payload.size(),
+                                                        0.05, 0u, 0u, 0, 0u,
+                                                        encoded, summary),
+                "0605: payload encoding failed");
+        ImageMappingConfig mapping;
+        PageFooterConfig footer;
+        FooterLayout layout;
+        u32 data_height = 0u;
+        u64 bits_per_page = 0u, page_count = 0u;
+        bool old_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = false;
+        makocode_test_later_page_metadata_tile_failures = 0u;
+        makocode_test_fail_later_page_metadata_tile_build = true;
+        bool ok = compute_page_layout(mapping, footer, (u64)encoded.size * 8u,
+                                      80u, 80u, layout, data_height,
+                                      bits_per_page, page_count, &summary, 0.0,
+                                      summary.unknown_error_budget,
+                                      summary.overlay_erasure_budget);
+        makocode_test_fail_later_page_metadata_tile_build = false;
+        g_encode_metadata_disabled = old_metadata_disabled;
+        unsigned int failures = makocode_test_later_page_metadata_tile_failures;
+        makocode_test_later_page_metadata_tile_failures = 0u;
+        require(failures > 0u && !ok,
+                "0605: page layout accepted a failed later-page metadata tile");
+    }});
+    cases.push_back({"0606_center_tile_rejects_zero_dimensions","Center tile placement rejects zero dimensions",[](const fs::path&){
+        MetadataTile::Placement missing_width =
+            MetadataTile::compute_center_tile_placement(0u, 80u);
+        MetadataTile::Placement missing_height =
+            MetadataTile::compute_center_tile_placement(80u, 0u);
+        require(!missing_width.valid && !missing_height.valid,
+                "0606: center tile placement accepted a zero page dimension");
     }});
     cases.push_back({"0472_page_layout_rejects_salt_only_capacity","Page layout rejects capacity consumed by page salt",[](const fs::path&){
         ImageMappingConfig mapping;
@@ -14744,10 +14921,38 @@ static std::vector<TestCase> build_cases() {
                                       bits_per_page, page_count, &summary, 0.0,
                                       summary.unknown_error_budget,
                                       summary.overlay_erasure_budget);
+        PageFooterConfig short_page_footer;
+        FooterLayout short_page_layout;
+        u32 short_page_data_height = 0u;
+        u64 short_page_bits = 0u, short_page_count = 0u;
+        bool short_page_ok = compute_page_layout(mapping, short_page_footer,
+                                                 (u64)encoded.size * 8u,
+                                                 48u, 47u, short_page_layout,
+                                                 short_page_data_height,
+                                                 short_page_bits, short_page_count,
+                                                 &summary, 0.0,
+                                                 summary.unknown_error_budget,
+                                                 summary.overlay_erasure_budget);
+        PageFooterConfig narrow_page_footer;
+        FooterLayout narrow_page_layout;
+        u32 narrow_page_data_height = 0u;
+        u64 narrow_page_bits = 0u, narrow_page_count = 0u;
+        bool narrow_page_ok = compute_page_layout(mapping, narrow_page_footer,
+                                                  (u64)encoded.size * 8u,
+                                                  48u, 46u, narrow_page_layout,
+                                                  narrow_page_data_height,
+                                                  narrow_page_bits, narrow_page_count,
+                                                  &summary, 0.0,
+                                                  summary.unknown_error_budget,
+                                                  summary.overlay_erasure_budget);
         g_encode_metadata_disabled = old_metadata_disabled;
         g_fiducial_defaults.spacing_pixels = old_fiducial_spacing;
         require(!ok,
                 "0473: page layout accepted a salt tile extending beyond page width");
+        require(!short_page_ok,
+                "0473: page layout accepted a salt tile extending beyond the bottom edge");
+        require(!narrow_page_ok,
+                "0473: page layout accepted a salt tile starting above the page");
     }});
     cases.push_back({"0474_page_layout_rejects_invalid_metadata_palette","Page layout rejects a palette without metadata contrast",[](const fs::path&){
         ImageMappingConfig mapping;
@@ -14838,6 +15043,83 @@ static std::vector<TestCase> build_cases() {
                 "0478: footer text could not be rendered");
         require(std::string((const char*)rendered.data, rendered.size) == "100% done",
                 "0478: escaped percent was not rendered as a literal");
+    }});
+    cases.push_back({"0490_footer_preserves_unmatched_token_text","Footer text preserves partial tokens and unrelated backslashes",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "A\\x B\\%page C%pag D%pXge E%totalpage F\\";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 1u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 1u, 2u, rendered),
+                "0490: footer text could not be rendered");
+        require(std::string((const char*)rendered.data, rendered.size) ==
+                    "A\\x B%page C%pag D%pXge E%totalpage F\\",
+                "0490: non-token text or backslashes were changed");
+    }});
+    cases.push_back({"0491_unselected_footer_page_is_empty","Unselected footer pages render no text",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "selected page only";
+        const char pages[] = "2";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 1u;
+        footer.pages = pages;
+        footer.pages_length = sizeof(pages) - 1u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 1u, 2u, rendered),
+                "0491: unselected footer page could not be rendered");
+        require(rendered.size == 0u,
+                "0491: unselected page emitted footer text");
+    }});
+    cases.push_back({"0495_footer_range_excludes_pages_after_end","Footer numeric ranges exclude pages after their end",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "range";
+        const char pages[] = "2-4";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 1u;
+        footer.pages = pages;
+        footer.pages_length = sizeof(pages) - 1u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 5u, 5u, rendered),
+                "0495: out-of-range footer page could not be rendered");
+        require(rendered.size == 0u,
+                "0495: numeric range selected a page after its end");
+    }});
+    cases.push_back({"0492_footer_build_reports_allocation_failure","Footer text builder reports output allocation failure",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "allocation";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 1u;
+        makocode::ByteBuffer rendered;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool built = footer_build_page_text(footer, 1u, 1u, rendered);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!built && failed_size > 0ul,
+                "0492: footer text builder did not report the injected allocation failure");
+    }});
+    cases.push_back({"0493_footer_token_respects_declared_text_length","Footer token parsing respects the declared text view length",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "%totalpages";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 2u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 1u, 2u, rendered),
+                "0493: truncated footer token could not be rendered");
+        require(std::string((const char*)rendered.data, rendered.size) == "%totalpage",
+                "0493: footer parser read past the declared text view");
+    }});
+    cases.push_back({"0494_footer_page_token_respects_declared_text_length","Page token parsing respects the declared text view length",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text[] = "%page";
+        footer.text = text;
+        footer.text_length = sizeof(text) - 2u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 2u, 3u, rendered),
+                "0494: truncated page token could not be rendered");
+        require(std::string((const char*)rendered.data, rendered.size) == "%pag",
+                "0494: footer parser read past the declared text view");
     }});
     cases.push_back({"0479_footer_selects_numeric_page_range","Footer numeric ranges select pages inclusively",[](const fs::path&){
         PageFooterConfig footer;
@@ -15081,6 +15363,111 @@ static std::vector<TestCase> build_cases() {
         require(!archive_is_well_formed(archive),
                 "0492: archive parser accepted nonzero trailing padding");
     }});
+    cases.push_back({"0920_archive_parse_rejects_missing_or_empty_buffer","Archive parser rejects a missing data pointer and a zero-length buffer",[](const fs::path&){
+        makocode::ByteBuffer missing_data;
+        missing_data.size = 1u;
+        require(!archive_parse(missing_data, (ArchiveEntryCallback)0,
+                               (void*)0, (u64*)0),
+                "0920: archive parser accepted a missing data pointer");
+
+        makocode::ByteBuffer empty_data;
+        require(empty_data.ensure(1u), "0920: buffer allocation failed");
+        empty_data.size = 0u;
+        require(!archive_parse(empty_data, (ArchiveEntryCallback)0,
+                               (void*)0, (u64*)0),
+                "0920: archive parser accepted a zero-length buffer");
+
+        if ((u64)USIZE_MAX_VALUE > 0xFFFFFFFFull) {
+            makocode::BitWriter wrapped_size_bits;
+            require(MetadataTile::write_compact_u64(wrapped_size_bits, 0u) &&
+                        MetadataTile::write_compact_u64(wrapped_size_bits, 1u) &&
+                        wrapped_size_bits.write_bits(0xA5u, 8u),
+                    "0920: wrapped-size archive setup failed");
+            makocode::ByteBuffer wrapped_size_archive;
+            require(wrapped_size_archive.ensure(wrapped_size_bits.byte_size()),
+                    "0920: wrapped-size buffer allocation failed");
+            wrapped_size_archive.size = wrapped_size_bits.byte_size();
+            memcpy(wrapped_size_archive.data, wrapped_size_bits.data(),
+                   wrapped_size_archive.size);
+            wrapped_size_archive.size =
+                (usize)(USIZE_MAX_VALUE / 8u + 3u);
+            require(!archive_parse(wrapped_size_archive,
+                                   (ArchiveEntryCallback)0, (void*)0, (u64*)0),
+                    "0920: archive parser accepted a size whose bit count wraps");
+        }
+    }});
+    cases.push_back({"0492_raw_archive_rejects_nonzero_padding","Raw archive parser rejects nonzero trailing padding bits",[](const fs::path&){
+        const u8 raw_bytes[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u};
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, sizeof(raw_bytes)),
+                "0492 raw: archive setup failed");
+        for (usize i = 0u; i < sizeof(raw_bytes); ++i) {
+            require(archive_bits.write_bits(raw_bytes[i], 8u),
+                    "0492 raw: raw stream encoding failed");
+        }
+        require((archive_bits.bit_size() & 7u) != 0u &&
+                    archive_bits.write_bit(1u),
+                "0492 raw: could not append a nonzero padding bit");
+        while ((archive_bits.bit_size() & 7u) != 0u) {
+            require(archive_bits.write_bit(0u),
+                    "0492 raw: could not complete byte padding");
+        }
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0492 raw: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        require(!archive_is_well_formed(archive),
+                "0492 raw: archive parser accepted nonzero trailing padding");
+    }});
+    cases.push_back({"0860_raw_archive_rejects_extra_trailing_byte","Raw archive parser rejects a full byte after an empty raw stream",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 0u),
+                "0860: empty raw archive header failed");
+        while ((archive_bits.bit_size() & 7u) != 0u) {
+            require(archive_bits.write_bit(0u),
+                    "0860: could not complete header byte padding");
+        }
+        require(archive_bits.write_bits(0u, 8u),
+                "0860: could not append the extra trailing byte");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0860: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        require(!archive_is_well_formed(archive),
+                "0860: raw archive parser accepted an extra trailing byte");
+    }});
+    cases.push_back({"0621_archive_partial_nonzero_padding","Partial archive parsing retains an entry before nonzero trailing padding",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'d', 8u) &&
+                    archive_bits.write_bit(1u),
+                "0621: archive setup failed");
+        while ((archive_bits.bit_size() & 7u) != 0u) {
+            require(archive_bits.write_bit(0u),
+                    "0621: could not complete byte padding");
+        }
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0621: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        usize visited_entries = 0u;
+        auto callback = [](u8, const char*, usize, const u8*, usize, u64,
+                           void* context) -> bool {
+            ++*(usize*)context;
+            return true;
+        };
+        require(archive_parse(archive, callback, &visited_entries, (u64*)0, true),
+                "0621: partial parser rejected nonzero trailing padding");
+        require(visited_entries == 1u,
+                "0621: partial parser did not retain the complete entry");
+    }});
     cases.push_back({"0493_archive_partial_parse_accepts_trailing_byte","Partial archive parsing retains an entry before trailing data",[](const fs::path&){
         makocode::BitWriter archive_bits;
         require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
@@ -15125,6 +15512,27 @@ static std::vector<TestCase> build_cases() {
                 "0494: archive parser ignored an entry callback failure");
         require(callback_called,
                 "0494: archive parser did not invoke the entry callback");
+    }});
+    cases.push_back({"0913_archive_entry_count_output","Archive parser reports the encoded entry count",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'f', 8u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'x', 8u),
+                "0913: archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0913: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        u64 entry_count = 0u;
+        require(archive_parse(archive, (ArchiveEntryCallback)0, (void*)0,
+                              &entry_count),
+                "0913: archive parser rejected a valid archive");
+        require(entry_count == 1u,
+                "0913: archive parser did not report the encoded entry count");
     }});
     cases.push_back({"0495_archive_file_buffer_allocation_failure","Archive parser reports file data allocation failure",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -15692,6 +16100,84 @@ static std::vector<TestCase> build_cases() {
                 "0147: last selector omitted the final page footer");
         text.release();
     }});
+    cases.push_back({"0496_footer_last_selector_omits_earlier_pages","Footer last selector omits earlier pages",[](const fs::path&){
+        PageFooterConfig footer;
+        footer.text = "last";
+        footer.text_length = 4u;
+        footer.pages = "last";
+        footer.pages_length = 4u;
+        makocode::ByteBuffer text;
+        require(footer_build_page_text(footer, 2u, 3u, text),
+                "0496: non-final page footer text construction failed");
+        require(text.size == 0u,
+                "0496: last selector included a non-final page");
+        text.release();
+    }});
+    cases.push_back({"0497_footer_middle_selector","Footer middle selector includes the center page",[](const fs::path&){
+        PageFooterConfig footer;
+        footer.text = "middle";
+        footer.text_length = 6u;
+        footer.pages = "middle";
+        footer.pages_length = 6u;
+        makocode::ByteBuffer text;
+        require(footer_build_page_text(footer, 2u, 4u, text),
+                "0497: middle-page footer text construction failed");
+        require(text.size == 6u && std::memcmp(text.data, "middle", 6u) == 0,
+                "0497: middle selector omitted the center page footer");
+        text.release();
+    }});
+    cases.push_back({"0498_footer_rejects_near_miss_middle_selector","Footer rejects an unrecognized middle-page selector",[](const fs::path&){
+        PageFooterConfig footer;
+        footer.text = "middle";
+        footer.text_length = 6u;
+        footer.pages = "middlx";
+        footer.pages_length = 6u;
+        makocode::ByteBuffer text;
+        require(footer_build_page_text(footer, 2u, 3u, text),
+                "0498: near-miss selector failed text construction");
+        require(text.size == 0u,
+                "0498: near-miss middle selector selected a page");
+        text.release();
+    }});
+    cases.push_back({"0608_footer_zero_length_page_filter_is_ignored","Zero-length footer page filters do not filter pages",[](const fs::path&){
+        PageFooterConfig footer;
+        const char text_value[] = "unfiltered";
+        const char page_storage[] = "2";
+        footer.text = text_value;
+        footer.text_length = sizeof(text_value) - 1u;
+        footer.pages = page_storage;
+        footer.pages_length = 0u;
+        makocode::ByteBuffer rendered;
+        require(footer_build_page_text(footer, 1u, 2u, rendered),
+                "0608: zero-length page filter failed to render");
+        require(rendered.size == sizeof(text_value) - 1u &&
+                    std::memcmp(rendered.data, text_value, sizeof(text_value) - 1u) == 0,
+                "0608: zero-length page filter suppressed footer text");
+        rendered.release();
+    }});
+    cases.push_back({"0609_short_help_alias_is_detected","Short help alias requests help",[](const fs::path&){
+        char short_help[] = "-h";
+        char* arguments[] = {short_help};
+        require(arguments_request_help(1, arguments),
+                "0609: short help alias was not recognized");
+    }});
+    cases.push_back({"0610_empty_arguments_do_not_request_help","An empty argument list does not request help",[](const fs::path&){
+        require(!arguments_request_help(0, nullptr),
+                "0610: empty argument list requested help");
+    }});
+    cases.push_back({"0611_long_help_token_is_detected","Long help token requests help",[](const fs::path&){
+        char long_help[] = "--help";
+        char* arguments[] = {long_help};
+        require(arguments_request_help(1, arguments),
+                "0611: long help token was not recognized");
+    }});
+    cases.push_back({"0612_help_token_after_argument_is_detected","Help is detected after other arguments",[](const fs::path&){
+        char input_path[] = "input.ppm";
+        char long_help[] = "--help";
+        char* arguments[] = {input_path, long_help};
+        require(arguments_request_help(2, arguments),
+                "0612: help token after an input argument was not recognized");
+    }});
     cases.push_back({"0148_footer_rejects_control_characters","Footer text rejects control characters",[](const fs::path&){
         require(footer_char_is_allowed('A'), "0148: printable footer character was rejected");
         require(!footer_char_is_allowed('\n'), "0148: newline was allowed in footer text");
@@ -15927,6 +16413,158 @@ static std::vector<TestCase> build_cases() {
         require(!fs::exists(target / "payload.bin"),
                 "0192: extraction wrote through the output symlink");
     }});
+    cases.push_back({"0194_archive_raw_stream_symlink_race","Anonymous archive payload rejects an output root replaced by a symlink",[](const fs::path&){
+        const std::string id = "0194_archive_raw_stream_symlink_race";
+        fs::path work = make_work_dir(id);
+        fs::path output = work / "output";
+        fs::path moved_output = work / "original_output";
+        fs::path outside = work / "outside";
+        fs::create_directories(outside);
+        const char* prior_swap_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_PATH");
+        const char* prior_swap_backup = ::getenv("MAKOCODE_TEST_SWAP_DIR_BACKUP");
+        const char* prior_swap_target = ::getenv("MAKOCODE_TEST_SWAP_DIR_TARGET");
+        bool had_swap_path = prior_swap_path != 0;
+        bool had_swap_backup = prior_swap_backup != 0;
+        bool had_swap_target = prior_swap_target != 0;
+        std::string saved_swap_path = had_swap_path ? prior_swap_path : "";
+        std::string saved_swap_backup = had_swap_backup ? prior_swap_backup : "";
+        std::string saved_swap_target = had_swap_target ? prior_swap_target : "";
+        const u8 contents[] = {0u, 'r', 'a', 'w', 0xFFu};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                "0194: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "0194: raw archive finalization failed");
+        setenv("MAKOCODE_TEST_SWAP_DIR_PATH", output.c_str(), 1);
+        setenv("MAKOCODE_TEST_SWAP_DIR_BACKUP", moved_output.c_str(), 1);
+        setenv("MAKOCODE_TEST_SWAP_DIR_TARGET", outside.c_str(), 1);
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        if (had_swap_path) setenv("MAKOCODE_TEST_SWAP_DIR_PATH", saved_swap_path.c_str(), 1);
+        else unsetenv("MAKOCODE_TEST_SWAP_DIR_PATH");
+        if (had_swap_backup) setenv("MAKOCODE_TEST_SWAP_DIR_BACKUP", saved_swap_backup.c_str(), 1);
+        else unsetenv("MAKOCODE_TEST_SWAP_DIR_BACKUP");
+        if (had_swap_target) setenv("MAKOCODE_TEST_SWAP_DIR_TARGET", saved_swap_target.c_str(), 1);
+        else unsetenv("MAKOCODE_TEST_SWAP_DIR_TARGET");
+        require(fs::is_symlink(output) && fs::is_directory(moved_output),
+                "0194: output directory was not replaced by the test symlink hook");
+        require(!extracted, "0194: extraction accepted an output root replaced by a symlink");
+        require(!fs::exists(outside / "payload.bin"),
+                "0194: extraction wrote through the replaced output symlink");
+    }});
+    cases.push_back({"0193_archive_raw_stream_write_failure","Anonymous archive payload extraction reports a write failure",[](const fs::path&){
+        const std::string id = "0193_archive_raw_stream_write_failure";
+        fs::path work = make_work_dir(id);
+        fs::path output = work / "output";
+        fs::create_directories(output / "payload.bin");
+        const u8 contents[] = {'r', 'a', 'w'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                "0193: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "0193: raw archive finalization failed");
+        require(!unpack_archive_to_directory(archive.buffer, output.c_str()),
+                "0193: extraction succeeded when payload.bin was a directory");
+        require(fs::is_directory(output / "payload.bin"),
+                "0193: extraction changed the blocking directory");
+    }});
+    cases.push_back({"0613_archive_raw_stream_parent_path_allocation_failure","Anonymous archive payload extraction propagates parent-path allocation failure",[](const fs::path&){
+        const std::string id = "0613_archive_raw_stream_parent_path_allocation_failure";
+        fs::path work = make_work_dir(id);
+        const std::string work_text = work.string();
+        require(work_text.size() + 1u < 245u,
+                "0613: test root is too long to distinguish the parent buffer allocation");
+        fs::path output = work / std::string(245u - work_text.size() - 1u, 'x');
+        fs::create_directories(output);
+        const u8 contents[] = {'r', 'a', 'w'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                "0613: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "0613: raw archive finalization failed");
+
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 4ul;
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        unsigned long expected_parent_allocation_size = 64ul;
+        while (expected_parent_allocation_size < output.string().size() + 2u) {
+            expected_parent_allocation_size *= 2ul;
+        }
+        require(failed_allocation_size == expected_parent_allocation_size,
+                "0613: selected allocation was not the anonymous parent-path buffer (size=" +
+                    std::to_string(failed_allocation_size) + ", expected=" +
+                    std::to_string(expected_parent_allocation_size) + ")");
+        require(!extracted,
+                "0613: extraction ignored anonymous parent-path allocation failure");
+        require(!fs::exists(output / "payload.bin"),
+                "0613: extraction wrote the payload after parent-path allocation failed");
+    }});
+    cases.push_back({"0614_archive_raw_stream_preexisting_symlink_no_side_effects","Anonymous archive payload does not create directories through a preexisting symlink",[](const fs::path&){
+        const std::string id = "0614_archive_raw_stream_preexisting_symlink_no_side_effects";
+        fs::path work = make_work_dir(id);
+        fs::path outside = work / "outside";
+        fs::path linked = work / "linked";
+        fs::path output = linked / "nested";
+        fs::create_directories(outside);
+        fs::create_directory_symlink(outside, linked);
+        const u8 contents[] = {'r', 'a', 'w'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                "0614: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "0614: raw archive finalization failed");
+        require(!unpack_archive_to_directory(archive.buffer, output.c_str()),
+                "0614: extraction accepted an output path through a symlink");
+        require(!fs::exists(outside / "nested"),
+                "0614: extraction created a directory through the preexisting symlink");
+    }});
+    cases.push_back({"0615_archive_raw_stream_join_allocation_failure","Anonymous archive payload extraction propagates output-path allocation failure",[](const fs::path&){
+        const std::string id = "0615_archive_raw_stream_join_allocation_failure";
+        fs::path work = make_work_dir(id);
+        fs::path output = work / "output";
+        fs::create_directories(output);
+        const u8 contents[] = {'r', 'a', 'w'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                "0615: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "0615: raw archive finalization failed");
+
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long allocation_count = minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        usize expected_join_allocation_size = 64u;
+        usize required_join_size = output.string().size() + sizeof("/payload.bin");
+        while (expected_join_allocation_size < required_join_size) {
+            expected_join_allocation_size *= 2u;
+        }
+        require(failed_allocation_size == expected_join_allocation_size &&
+                    allocation_count == 2ul,
+                "0615: selected allocation was not the anonymous output-path join buffer (size=" +
+                    std::to_string(failed_allocation_size) + ", expected=" +
+                    std::to_string(expected_join_allocation_size) + ", count=" +
+                    std::to_string(allocation_count) + ")");
+        require(!extracted,
+                "0615: extraction ignored anonymous output-path allocation failure");
+        require(!fs::exists(output / "payload.bin"),
+                "0615: extraction wrote the payload after output-path allocation failed");
+    }});
     cases.push_back({"0154_join_output_path_backslashes","Output path joins normalize backslash separators",[](const fs::path&){
         makocode::ByteBuffer output;
         require(join_output_path("cache\\renders\\pages", "page.ppm", output),
@@ -15934,6 +16572,19 @@ static std::vector<TestCase> build_cases() {
         require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
                     "cache/renders/pages/page.ppm",
                 "0154: backslash separators were not normalized");
+    }});
+    cases.push_back({"0616_join_output_path_trailing_separator","Output path joins preserve trailing separators",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_output_path("base/", "file", output),
+                "0616: slash-terminated output path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "base/file",
+                "0616: slash-terminated base gained a duplicate separator");
+        require(join_output_path("base\\", "file", output),
+                "0616: backslash-terminated output path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "base/file",
+                "0616: backslash-terminated base gained a duplicate separator");
     }});
     cases.push_back({"0155_join_output_path_allocation_failure","Output path join reports allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
@@ -15983,6 +16634,14 @@ static std::vector<TestCase> build_cases() {
         require(!created,
                 "0159: directory tree succeeded when a file blocked its path");
     }});
+    cases.push_back({"0620_parent_path_propagates_directory_creation_failure","Parent preparation reports a blocked directory path",[](const fs::path&){
+        const std::string id = "0620_parent_path_propagates_directory_creation_failure";
+        fs::path work = make_work_dir(id);
+        write_file(work / "blocked", "not a directory");
+        bool created = ensure_parent_directories((work / "blocked" / "payload.bin").c_str());
+        require(!created,
+                "0620: parent preparation hid a directory creation failure");
+    }});
     cases.push_back({"0160_directory_creation_race","Directory tree accepts a directory created during mkdir",[](const fs::path&){
         const std::string id = "0160_directory_creation_race";
         fs::path work = make_work_dir(id);
@@ -16027,6 +16686,46 @@ static std::vector<TestCase> build_cases() {
         archive_parse_usize_max_override = previous_limit;
         require(!parsed,
                 "0161: archive parser accepted a file size above the usize limit");
+    }});
+    cases.push_back({"0622_archive_partial_file_size_usize_limit","Partial archive parsing keeps earlier entries when a later file size exceeds the simulated usize limit",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'b', 8u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 0x100000000ull),
+                "0622: malformed archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0622: archive buffer allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        auto callback = [](u8 entry_type, const char* path, usize path_length,
+                           const u8*, usize, u64, void* context) -> bool {
+            if (entry_type != 1u) return false;
+            std::vector<std::string>* paths = (std::vector<std::string>*)context;
+            paths->emplace_back(path, path_length);
+            return true;
+        };
+        std::vector<std::string> parsed_paths;
+        u64 previous_limit = archive_parse_usize_max_override;
+        archive_parse_usize_max_override = 0xFFFFFFFFull;
+        bool partial_parsed = archive_parse(archive, callback, &parsed_paths,
+                                            (u64*)0, true);
+        std::vector<std::string> partial_paths = parsed_paths;
+        parsed_paths.clear();
+        bool strict_parsed = archive_parse(archive, callback, &parsed_paths,
+                                           (u64*)0, false);
+        archive_parse_usize_max_override = previous_limit;
+        require(partial_parsed,
+                "0622: partial parsing rejected an earlier completed entry");
+        require(partial_paths.size() == 1u && partial_paths[0] == "a",
+                "0622: partial parsing did not retain exactly the completed entry");
+        require(!strict_parsed,
+                "0622: strict parsing accepted a file size above the usize limit");
     }});
     cases.push_back({"0162_archive_partial_truncated_file_size","Partial archive parsing retains earlier entries when a file size is truncated",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -16124,6 +16823,9 @@ static std::vector<TestCase> build_cases() {
         require(extracted.size() == 3u &&
                     memcmp(extracted.data(), contents, extracted.size()) == 0,
                 "0165: partial raw archive did not expose its complete bytes");
+        require(archive_parse(archive, (ArchiveEntryCallback)0,
+                              (void*)0, (u64*)0, true),
+                "0165: partial raw archive was rejected without a callback");
         extracted.clear();
         require(!archive_parse(archive, callback, &extracted, (u64*)0, false),
                 "0165: strict raw archive parsing accepted truncated data");
@@ -16172,6 +16874,65 @@ static std::vector<TestCase> build_cases() {
         require(!parsed,
                 "0166: raw archive accepted a stream size above the usize limit");
     }});
+    cases.push_back({"0891_archive_raw_truncated_stream_size","Raw archive rejects a truncated compact stream-size header",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    archive_bits.write_bit(0u) &&
+                    archive_bits.write_bit(1u) &&
+                    archive_bits.write_bit(1u) &&
+                    archive_bits.write_bit(1u) &&
+                    archive_bits.write_bit(0u) &&
+                    archive_bits.bit_size() == 8u,
+                "0891: truncated raw stream-size header setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0891: archive buffer allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        bool callback_called = false;
+        auto callback = [](u8, const char*, usize, const u8*, usize, u64,
+                           void* context) -> bool {
+            *(bool*)context = true;
+            return true;
+        };
+        require(!archive_parse(archive, callback, &callback_called,
+                               (u64*)0, true) && !callback_called,
+                "0891: partial parser accepted a truncated stream-size header");
+        require(!archive_parse(archive, callback, &callback_called,
+                               (u64*)0, false) && !callback_called,
+                "0891: strict parser accepted a truncated stream-size header");
+    }});
+    cases.push_back({"0890_archive_raw_stream_allocation_failure","Raw archive parsing propagates stream buffer allocation failure",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 3u) &&
+                    archive_bits.write_bits((u8)'r', 8u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    archive_bits.write_bits((u8)'w', 8u),
+                "0890: raw archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0890: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        bool callback_called = false;
+        auto callback = [](u8, const char*, usize, const u8*, usize, u64,
+                           void* context) -> bool {
+            *(bool*)context = true;
+            return true;
+        };
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool parsed = archive_parse(archive, callback, &callback_called,
+                                    (u64*)0, false);
+        unsigned long allocation_count = minify_allocation_count;
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!parsed && !callback_called && allocation_count == 1ul &&
+                    failed_size == 64ul,
+                "0890: stream allocation failure was not propagated before callback");
+    }});
     cases.push_back({"0167_archive_rejects_dot_path","Archive extraction rejects a single-dot path segment",[](const fs::path&){
         const std::string id = "0167_archive_rejects_dot_path";
         fs::path work = make_work_dir(id);
@@ -16195,9 +16956,13 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0168_archive_path_rejects_backslash_and_nul","Archive paths reject backslashes and embedded NUL bytes",[](const fs::path&){
         const std::string backslash_path = "a\\b";
+        const std::string trailing_backslash_path = "a\\";
         const std::string nul_path("a\0b", 3u);
         require(!is_safe_archive_path(backslash_path.data(), backslash_path.size()),
                 "0168: archive path accepted a backslash");
+        require(!is_safe_archive_path(trailing_backslash_path.data(),
+                                      trailing_backslash_path.size()),
+                "0168: archive path accepted a trailing backslash");
         require(!is_safe_archive_path(nul_path.data(), nul_path.size()),
                 "0168: archive path accepted an embedded NUL");
     }});
@@ -16205,6 +16970,16 @@ static std::vector<TestCase> build_cases() {
         const std::string absolute_path = "/tmp/archive.txt";
         require(!is_safe_archive_path(absolute_path.data(), absolute_path.size()),
                 "0169: archive path accepted an absolute path");
+    }});
+    cases.push_back({"0930_archive_path_accepts_two_character_segment","Archive paths accept a safe two-character segment",[](const fs::path&){
+        const std::string path = ".a";
+        require(is_safe_archive_path(path.data(), path.size()),
+                "0930: archive path rejected a safe two-character segment");
+    }});
+    cases.push_back({"0940_archive_path_accepts_repeated_separators","Archive paths accept repeated separators between safe segments",[](const fs::path&){
+        const std::string path = "dir//file.txt";
+        require(is_safe_archive_path(path.data(), path.size()),
+                "0940: archive path rejected repeated separators between safe segments");
     }});
     cases.push_back({"0170_archive_rejects_fifo_input","Archive collection rejects unsupported FIFO entries",[](const fs::path&){
         const std::string id = "0170_archive_rejects_fifo_input";
@@ -16246,6 +17021,25 @@ static std::vector<TestCase> build_cases() {
         else unsetenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
         require(!collected,
                 "0172: archive collection accepted a regular file that could not be opened");
+    }});
+    cases.push_back({"0999_archive_collect_file_add_failure","Archive collection propagates file-add failures",[](const fs::path&){
+        const std::string id = "0999_archive_collect_file_add_failure";
+        fs::path input = make_work_dir(id) / "input";
+        fs::create_directories(input);
+        write_file(input / "payload.bin", "payload");
+        ArchiveBuildContext archive;
+        require(archive_init(archive), "0999: archive initialization failed");
+        makocode_test_archive_add_file_calls = 0u;
+        makocode_test_archive_add_file_fail_at = 1u;
+        bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        unsigned int add_file_calls = makocode_test_archive_add_file_calls;
+        makocode_test_archive_add_file_fail_at = 0u;
+        require(add_file_calls == 1u,
+                "0999: selected file-add failure was not reached");
+        require(!collected,
+                "0999: archive collection succeeded after adding a regular file failed");
+        require(archive.entry_count == 1u,
+                "0999: failed file addition changed the registered entry count");
     }});
     cases.push_back({"0173_archive_collect_nested_failure","Archive collection propagates nested-directory failures",[](const fs::path&){
         const std::string id = "0173_archive_collect_nested_failure";
@@ -21099,6 +21893,10 @@ int main(int argc, char** argv) {
                        test.id == "0150_archive_parent_symlink_race" ||
                        test.id == "0155_join_output_path_allocation_failure" ||
                        test.id == "0156_parent_path_allocation_failure" ||
+                       test.id == "0484_archive_rejects_symlink_query_error" ||
+                       test.id == "0492_footer_build_reports_allocation_failure" ||
+                       test.id == "0613_archive_raw_stream_parent_path_allocation_failure" ||
+                       test.id == "0615_archive_raw_stream_join_allocation_failure" ||
                        test.id == "0158_directory_tree_allocation_failure" ||
                        test.id == "0341_stream_page_capacity_mask_allocation_failure" ||
                        test.id == "0346_recover_palette_limit_allocation_failure" ||
@@ -21108,10 +21906,12 @@ int main(int argc, char** argv) {
                        test.id == "0175_archive_collect_join_rel_alloc_failure" ||
                        test.id == "0196_join_fs_path_allocation_failure" ||
                        test.id == "0199_archive_path_registry_allocation_failure" ||
+                       test.id == "0194_archive_raw_stream_symlink_race" ||
                        test.id == "0201_read_entire_file_close_failure" ||
                        test.id == "0203_read_entire_stdin_read_failure" ||
                        test.id == "0204_read_entire_stdin_allocation_failure" ||
                        test.id == "0205_read_entire_stdin_size_overflow" ||
+                       test.id == "0999_archive_collect_file_add_failure" ||
                        test.id == "0366_write_all_fd_rejects_broken_pipe" ||
                        test.id == "0200_archive_append_bytes_allocation_failure" ||
                        test.id == "0172_archive_collection_read_failure" ||
@@ -21174,6 +21974,8 @@ int main(int argc, char** argv) {
                        test.id == "0597_decode_rejects_corrupted_metadata_free_protected_container" ||
                        test.id == "0598_decode_rejects_corrupted_protected_container_with_header_recovery" ||
                        test.id == "0599_decode_recovers_unmasked_payload_after_container_candidate" ||
+                       test.id == "0604_fit_dimensions_rejects_metadata_tile_failure" ||
+                       test.id == "0605_page_layout_rejects_later_metadata_tile_failure" ||
                        test.id == "0600_decode_reports_unsupported_payload_format" ||
                        test.id == "0601_decode_propagates_nonindexed_erasure_map_allocation_failure" ||
                        test.id == "0129_stealth_container_lengths" ||
@@ -21193,6 +21995,7 @@ int main(int argc, char** argv) {
                        test.id == "0491_parent_path_recognizes_backslash_separator" ||
                        test.id == "0495_archive_file_buffer_allocation_failure" ||
                        test.id == "0498_archive_path_buffer_allocation_failure" ||
+                       test.id == "0890_archive_raw_stream_allocation_failure" ||
                        test.id == "0422_border_dirt_handles_temporary_allocation_failures" ||
                        test.id == "0450_lzma_decoder_marks_dictionary_size_at_output_boundary" ||
                        test.id == "0300_decode_page_dimension_overrides" ||
