@@ -60,6 +60,7 @@ unsigned int makocode_test_decode_no_recovery_password_failures=0u;
 unsigned int makocode_test_decode_header_recovery_unmasked_failures=0u;
 bool makocode_test_force_header_recovery_unmasked_container_candidate=false;
 unsigned int makocode_test_decode_header_recovery_unmasked_successes=0u;
+static volatile sig_atomic_t test_password_sigtstp_received = 0;
 bool makocode_test_force_unsupported_payload_format=false;
 bool makocode_test_force_default_palette_profile=false;
 namespace makocode { bool makocode_test_fail_stealth_random=false; }
@@ -82,6 +83,8 @@ static unsigned long platform_allocation_limit_rejection_count=0ul;
 static unsigned long watch_platform_allocation_at=0;
 static void* watch_platform_free_pointer=nullptr;
 static unsigned long watch_platform_free_count=0;
+static size_t watch_platform_free_zero_size=0u;
+static bool watch_platform_free_was_zero=false;
 static thread_local size_t test_allocation_fill_size=0u;
 static thread_local unsigned char test_allocation_fill_value=0u;
 static size_t test_fake_allocation_at_least=0u;
@@ -134,6 +137,14 @@ extern "C" void* makocode_test_malloc(size_t size) {
 extern "C" void makocode_test_free(void* ptr) {
     if(ptr&&ptr==watch_platform_free_pointer){
         ++watch_platform_free_count;
+        if(watch_platform_free_zero_size){
+            watch_platform_free_was_zero=true;
+            const volatile unsigned char* bytes=static_cast<const volatile unsigned char*>(ptr);
+            for(size_t i=0u;i<watch_platform_free_zero_size;++i){
+                if(bytes[i]!=0u){watch_platform_free_was_zero=false;break;}
+            }
+            watch_platform_free_zero_size=0u;
+        }
         watch_platform_free_pointer=nullptr;
     }
     std::free(ptr);
@@ -2937,7 +2948,7 @@ static void interactive_password_case() {
         work, {"password-sigtstp-probe"}, {{"Password: ", ""}}, false,
         &terminal_restored_after_signal, -1, -1, 0ul, true, true, 0, false,
         {{"MAKOCODE_TEST_PASSWORD_FORCE_TSTP", "1"}});
-    require(tstp_reraise.status == 42 && terminal_restored_after_signal,
+    require(tstp_reraise.status == 0 && terminal_restored_after_signal,
             id + ": SIGTSTP cleanup did not restore the terminal");
 
     bool terminal_restored_after_setup_failure = false;
@@ -2960,6 +2971,18 @@ static void interactive_password_case() {
     require(terminal_restored_after_high_fd,
             id + ": high terminal descriptor rejection did not restore the terminal");
 
+    bool terminal_restored_after_tracked_restore = false;
+    ProcessResult tracked_restore = run_cli_with_password_prompts(
+        work, {"password-restore-track-probe"},
+        {{"Password: ", visible_password}}, false,
+        &terminal_restored_after_tracked_restore, -1, -1, 0ul,
+        true, true, 0, false,
+        {{"MAKOCODE_TEST_PASSWORD_TRACK_RESTORE", "1"},
+         {"MAKOCODE_TEST_PASSWORD_TRACK_TCFLUSH", "1"}});
+    expect_success(tracked_restore, id + " tracked terminal restore");
+    require(terminal_restored_after_tracked_restore,
+            id + ": tracked terminal restore left the terminal altered");
+
     auto test_build_prompt = [&](const std::string& output_dir,
                                  const std::map<std::string, std::string>& env) {
         return run_cli_with_password_prompts(
@@ -2967,6 +2990,13 @@ static void interactive_password_case() {
             {{"Password: ", visible_password}}, false, nullptr, -1, -1, 0ul,
             true, true, 0, false, env);
     };
+    ProcessResult select_system_call_failure = test_build_prompt(
+        (work / "select_system_call_failure").string(),
+        {{"MAKOCODE_TEST_PASSWORD_SELECT_FAIL_AFTER_READ", "1"}});
+    expect_failure(select_system_call_failure, id + " select system call failure");
+    require(select_system_call_failure.out.find("password input failed") != std::string::npos,
+            id + ": select system call failure did not abort password entry");
+
     fs::path retry_out = work / "retry_out";
     ProcessResult retried = test_build_prompt(
         retry_out.string(), {{"MAKOCODE_TEST_EINTR_TERMINAL_WRITE", "1"},
@@ -3000,6 +3030,22 @@ static void interactive_password_case() {
         require(rejected.out.find("password input failed") != std::string::npos,
                 id + ": " + item.second + " failure did not reject the password");
     }
+    fs::path close_system_call_out = work / "close_system_call_out";
+    ProcessResult close_system_call_failure = test_build_prompt(
+        close_system_call_out.string(),
+        {{"MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1"}});
+    expect_failure(close_system_call_failure, id + " close system call failure");
+    require(close_system_call_failure.out.find("password input failed") != std::string::npos,
+            id + ": close system call failure did not reject the password");
+
+    fs::path restore_fcntl_system_call_out = work / "restore_fcntl_system_call_out";
+    ProcessResult restore_fcntl_system_call_failure = test_build_prompt(
+        restore_fcntl_system_call_out.string(),
+        {{"MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_SYSCALL_FAIL", "1"}});
+    expect_failure(restore_fcntl_system_call_failure, id + " restore fcntl system call failure");
+    require(restore_fcntl_system_call_failure.out.find("password input failed") != std::string::npos,
+            id + ": restore fcntl system call failure did not reject the password");
+
     ProcessResult signal_rollback = run_cli_with_password_prompts(
         work, {"password-rollback-test"}, {}, false, nullptr, -1, -1, 0ul,
         true, false, 0, false,
@@ -4912,6 +4958,40 @@ static void rs_erasures_case(){
 }
 
 static void metadata_tile_format_case(){
+    u8 truncated_byte = 0u;
+    makocode::BitReader truncated_reader;
+    truncated_reader.reset(&truncated_byte, 1u);
+    require(truncated_reader.read_bit() == 0u && truncated_reader.cursor == 1u &&
+                !truncated_reader.failed,
+            "one-bit reader setup failed");
+    require(!truncated_reader.align_to_byte() && truncated_reader.failed &&
+                truncated_reader.cursor == 1u,
+            "reader aligned beyond its available bits");
+    makocode::BitWriter failed_writer;
+    require(failed_writer.write_bit(1u) && failed_writer.bit_position == 1u,
+            "one-bit writer setup failed");
+    failed_writer.failed = true;
+    const u64 failed_writer_position = failed_writer.bit_position;
+    const usize failed_writer_size = failed_writer.byte_size();
+    const u8 failed_writer_byte = failed_writer.data()[0];
+    require(!failed_writer.write_bit(0u) && failed_writer.failed &&
+                failed_writer.bit_position == failed_writer_position &&
+                failed_writer.byte_size() == failed_writer_size &&
+                failed_writer.data()[0] == failed_writer_byte,
+            "failed writer changed state after rejecting a bit");
+    require(!failed_writer.align_to_byte() && failed_writer.failed &&
+                failed_writer.bit_position == 1u,
+            "writer alignment did not propagate a padding failure");
+    makocode::BitReader oversized_reader;
+    oversized_reader.reset(&truncated_byte, 1u);
+    require(oversized_reader.read_bits(65u) == 0u &&
+                oversized_reader.failed && oversized_reader.cursor == 0u,
+            "reader accepted a bit count wider than its result");
+    makocode::BitWriter oversized_writer;
+    require(!oversized_writer.write_bits(0u, 65u) &&
+                oversized_writer.failed && oversized_writer.bit_position == 0u &&
+                oversized_writer.byte_size() == 0u,
+            "writer accepted a bit count wider than its input");
     u64 quotient = 0u;
     u64 remainder = 0u;
     require(multiply_divide_u64(100u, 1u, 10u, quotient, remainder) &&
@@ -5935,6 +6015,12 @@ static bool test_uniform_region_detector(){
     makocode::ByteBuffer edge_blob;
     if(!detect_uniform_payload_regions(symbols.data,width,height,rank,0,0,placement,2u,1u,count,edge_blob,false,true,90u))return false;
     if(edge_blob.size!=count||edge_blob.data[99u*width+50u]==0u)return false;
+    for(usize i=0u;i<count;++i){state^=state<<13;state^=state>>17;state^=state<<5;symbols.data[i]=static_cast<u8>(state&1u);}
+    for(u32 y=40u;y<80u;++y){for(u32 x=40u;x<99u;++x)symbols.data[static_cast<usize>(y)*width+x]=1u;symbols.data[static_cast<usize>(y)*width+99u]=0u;}
+    symbols.data[60u*width+99u]=1u;
+    makocode::ByteBuffer right_edge_neighbor_blob;
+    if(!detect_uniform_payload_regions(symbols.data,width,height,rank,0,0,placement,2u,1u,count,right_edge_neighbor_blob,false,true,91u))return false;
+    if(right_edge_neighbor_blob.size!=count||right_edge_neighbor_blob.data[60u*width+99u]==0u)return false;
     for(usize i=0u;i<count;++i)symbols.data[i]=0u;
     for(u32 y=40u;y<86u;++y)for(u32 x=28u;x<72u;++x)symbols.data[static_cast<usize>(y)*width+x]=1u;
     for(u32 y=86u;y<99u;++y)for(u32 x=45u;x<72u;++x)symbols.data[static_cast<usize>(y)*width+x]=1u;
@@ -5942,6 +6028,13 @@ static bool test_uniform_region_detector(){
     makocode::ByteBuffer clipped_box_blob;
     if(!detect_uniform_payload_regions(symbols.data,width,height,rank,0,0,placement,2u,1u,count,clipped_box_blob,false,false,90u))return false;
     if(clipped_box_blob.size!=count||clipped_box_blob.data[99u*width+28u]==0u)return false;
+    for(usize i=0u;i<count;++i){state^=state<<13;state^=state>>17;state^=state<<5;symbols.data[i]=static_cast<u8>(state&1u);}
+    for(u32 y=25u;y<75u;++y)for(u32 x=25u;x<55u;++x)symbols.data[static_cast<usize>(y)*width+x]=1u;
+    for(u32 y=45u;y<75u;++y)for(u32 x=55u;x<100u;++x)symbols.data[static_cast<usize>(y)*width+x]=1u;
+    symbols.data[25u*width+99u]=1u;
+    makocode::ByteBuffer right_edge_box_blob;
+    if(!detect_uniform_payload_regions(symbols.data,width,height,rank,0,0,placement,2u,1u,count,right_edge_box_blob,false,false,90u))return false;
+    if(right_edge_box_blob.size!=count||right_edge_box_blob.data[25u*width+99u]==0u)return false;
     for(usize i=0;i<count;++i)symbols.data[i]=0u;
     MetadataTile::Placement metadata_placement;
     metadata_placement.valid=true;
@@ -7322,14 +7415,56 @@ static std::vector<TestCase> build_cases() {
                              require(buffer.data[64u + i] == (u8)(i + 8u),
                                      "ByteBuffer self-append contents changed");
                          }
+                         const u8* data_before_empty_append = buffer.data;
+                         const usize size_before_empty_append = buffer.size;
+                         const usize capacity_before_empty_append = buffer.capacity;
+                         require(buffer.append_bytes(nullptr, 0u),
+                                 "ByteBuffer rejected an empty null append");
+                         require(buffer.data == data_before_empty_append &&
+                                     buffer.size == size_before_empty_append &&
+                                     buffer.capacity == capacity_before_empty_append &&
+                                     buffer.data[0] == 0u && buffer.data[119] == 63u,
+                                 "ByteBuffer empty append changed its state");
                          require(!buffer.append_bytes(buffer.data, USIZE_MAX_VALUE),
                                  "ByteBuffer accepted an overflowing append length");
+                         makocode::ByteBuffer short_buffer;
+                         require(short_buffer.push(0x31u) && short_buffer.push(0x72u),
+                                 "ByteBuffer short internal-span fixture setup failed");
+                         const u8 short_before[2] = {short_buffer.data[0], short_buffer.data[1]};
+                         require(!short_buffer.append_bytes(short_buffer.data + 1u, 2u),
+                                 "ByteBuffer accepted an internal span beyond its current size");
+                         require(short_buffer.size == 2u && short_buffer.data[0] == short_before[0] &&
+                                     short_buffer.data[1] == short_before[1],
+                                 "ByteBuffer rejected span changed the buffer");
                          require(!buffer.append_bytes(nullptr, 1u),
                                  "ByteBuffer accepted a null non-empty append");
                          require(!buffer.reserve(buffer.size - 1u),
                                  "ByteBuffer accepted capacity below its current size");
                          require(buffer.reserve(buffer.capacity),
                                  "ByteBuffer rejected an existing capacity");
+                         makocode::ByteBuffer secure_buffer(true);
+                         require(secure_buffer.push(0x31u) && secure_buffer.push(0x72u) &&
+                                     secure_buffer.push(0xB4u),
+                                 "secure ByteBuffer setup failed");
+                         const usize old_capacity = secure_buffer.capacity;
+                         std::memset(secure_buffer.data, 0xA5, old_capacity);
+                         secure_buffer.data[0] = 0x31u;
+                         secure_buffer.data[1] = 0x72u;
+                         secure_buffer.data[2] = 0xB4u;
+                         watch_platform_free_pointer = secure_buffer.data;
+                         watch_platform_free_count = 0ul;
+                         watch_platform_free_zero_size = old_capacity;
+                         watch_platform_free_was_zero = false;
+                         require(secure_buffer.reserve(old_capacity * 2u),
+                                 "secure ByteBuffer growth failed");
+                         require(watch_platform_free_count == 1ul &&
+                                     watch_platform_free_pointer == nullptr &&
+                                     watch_platform_free_was_zero,
+                                 "secure ByteBuffer did not wipe its old allocation before freeing it");
+                         require(secure_buffer.size == 3u && secure_buffer.data[0] == 0x31u &&
+                                     secure_buffer.data[1] == 0x72u &&
+                                     secure_buffer.data[2] == 0xB4u,
+                                 "secure ByteBuffer growth did not preserve its contents");
                      }});
     cases.push_back({"0140_ascii_u64_boundaries",
                      "Unsigned decimal parsing rejects overflow",
@@ -9954,6 +10089,55 @@ static std::vector<TestCase> build_cases() {
         require(values.page_width_pixels == 80u && values.page_height_pixels == 80u,
                 id + ": affine search returned incorrect page dimensions");
     }});
+    cases.push_back({"0510_affine_search_retries_negative_angle","Centered affine search enumerates both signs at each half-degree step",[](const fs::path&){
+        double angles[8] = {};
+        u32 count = MetadataTile::centered_search_angle_candidates(1.0, angles, 8u);
+        require(count == 5u && angles[0] == 0.0 && angles[1] == 0.5 &&
+                    angles[2] == -0.5 && angles[3] == 1.0 && angles[4] == -1.0,
+                "0510_affine_search_retries_negative_angle: centered search omitted a signed half-degree angle");
+        double tried_angles[5] = {};
+        u32 tried_count = 0u;
+        bool found_negative_candidate = MetadataTile::for_each_centered_search_angle(
+            angles, count, [&](double angle) {
+                tried_angles[tried_count++] = angle;
+                return angle == -0.5;
+            });
+        require(found_negative_candidate && tried_count == 3u &&
+                    tried_angles[0] == 0.0 && tried_angles[1] == 0.5 &&
+                    tried_angles[2] == -0.5,
+                "0510_affine_search_retries_negative_angle: candidate iteration skipped a signed angle");
+        require(!MetadataTile::for_each_centered_search_angle(
+                    angles, count, [](double) { return false; }),
+                "0510_affine_search_retries_negative_angle: exhaustive iteration reported a match");
+    }});
+    cases.push_back({"0513_affine_search_rejects_uniform_noncompact_scan","Affine search rejects a uniform noncompact raster",[](const fs::path&){
+        std::vector<u8> pixels(512u * 48u * 3u, 234u);
+        MetadataTile::Values values;
+        makocode::ByteBuffer palette;
+        MetadataTile::AffineParams found_affine = {};
+        require(!MetadataTile::search_decode_tile_affine(
+                    pixels.data(), 512u, 48u, 48u, 0.5, 0u, 0u,
+                    values, palette, &found_affine, false, false, 23.5),
+                "0513_affine_search_rejects_uniform_noncompact_scan: accepted a uniform raster");
+    }});
+    cases.push_back({"0511_affine_raster_fit_rejects_clear_padding","Affine geometry rejects a raster much larger than the predicted page",[](const fs::path&){
+        require(!MetadataTile::affine_raster_fit_matches(1024u, 300u,
+                                                          160.0, 160.0,
+                                                          51.2, 15.0),
+                "0511_affine_raster_fit_rejects_clear_padding: accepted clear raster padding");
+        require(MetadataTile::affine_raster_fit_matches(320u, 160u,
+                                                         320.0, 160.0,
+                                                         16.0, 8.0),
+                "0511_affine_raster_fit_rejects_clear_padding: rejected dimensions within tolerance");
+    }});
+    cases.push_back({"0512_centered_nearly_full_active_bounds_are_usable","Active page bounds accept a nearly full centered scan without size hints",[](const fs::path&){
+        require(MetadataTile::active_page_bounds_are_usable(
+                    176u, 176u, 176u, 8u, 167u, 8u, 167u, 160u, 160u, false),
+                "0512_centered_nearly_full_active_bounds_are_usable: rejected centered 160x160 bounds");
+        require(!MetadataTile::active_page_bounds_are_usable(
+                    176u, 176u, 176u, 0u, 159u, 8u, 167u, 160u, 160u, false),
+                "0512_centered_nearly_full_active_bounds_are_usable: accepted bounds touching the raster edge");
+    }});
     cases.push_back({"0403_scaled_module_sampling_averages_pixels","Scaled affine module sampling averages pixels across the cell footprint",[](const fs::path&){
         const u32 width = 5u, height = 5u;
         std::vector<u8> pixels((usize)width * height * 3u, 0u);
@@ -12121,6 +12305,35 @@ static std::vector<TestCase> build_cases() {
                     profile, encoded, no_erasures, nullptr, 0u, recovered,
                     nullptr, nullptr, nullptr, false, false, nullptr),
                 id + ": accepted a payload symbol outside the profile field");
+    }});
+    cases.push_back({"0397b_palette_symbol_rejects_out_of_range_protected_payload","Password-protected palette stream rejects an out-of-range payload symbol",[](const fs::path&){
+        const std::string id = "0397b_palette_symbol_rejects_out_of_range_protected_payload";
+        makocode::PaletteSymbolProfile profile;
+        const u8 payload[] = {0x6Fu, 0x75u, 0x74u, 0x20u, 0x6Fu, 0x66u, 0x20u, 0x72u};
+        makocode::ByteBuffer encoded, recovered, no_erasures;
+        makocode::EccSummary summary;
+        require(makocode::palette_symbol_profile(6u, profile) &&
+                    makocode::palette_symbol_encode_stream(profile, payload, sizeof(payload),
+                                                           0.05, 0u, 0u, "secret", 6u,
+                                                           encoded, summary),
+                id + ": valid protected stream setup failed");
+        bool password_protected = false;
+        require(makocode::palette_symbol_decode_stream(
+                    profile, encoded, no_erasures, "secret", 6u, recovered,
+                    nullptr, &password_protected) && password_protected &&
+                    recovered.size == sizeof(payload) &&
+                    memcmp(recovered.data, payload, sizeof(payload)) == 0,
+                id + ": protected header did not decode before payload corruption");
+        usize encoded_index = makocode::PALETTE_SYMBOL_BOOTSTRAP_SYMBOLS;
+        u32 ciphertext = read_le_u32(encoded.data + encoded_index * 4u);
+        require(ciphertext < profile.field_order,
+                id + ": encoded payload symbol was outside the profile field");
+        write_le_u32(encoded.data + encoded_index * 4u,
+                     (u32)profile.field_order + ciphertext);
+        require(!makocode::palette_symbol_decode_stream(
+                    profile, encoded, no_erasures, "secret", 6u, recovered,
+                    nullptr, nullptr, nullptr, false, false, nullptr),
+                id + ": accepted a protected payload symbol outside the profile field");
     }});
     cases.push_back({"0397c_palette_rs_treats_out_of_field_symbols_as_erasures","RS decoder recovers an out-of-field symbol as an erasure",[](const fs::path&){
         const std::string id = "0397c_palette_rs_treats_out_of_field_symbols_as_erasures";
@@ -14408,6 +14621,35 @@ static std::vector<TestCase> build_cases() {
                                            summary, 0.0, 1u, 2u,
                                            &minimum_parity, true),
                 "0469: overwrite budget accepted more errors and erasures than parity");
+        summary.overlay_erasure_budget = 1u;
+        summary.unknown_error_budget = 0u;
+        require(validate_overwrite_budget(mapping, frame, 32u,
+                                          80u, 80u, 80u, 6400u, 1u,
+                                          summary, 0.0, 0u, 1u,
+                                          &minimum_parity, true) &&
+                    minimum_parity == 1u,
+                "0469: overwrite budget failed to report required parity on success");
+        ImageMappingConfig custom_mapping;
+        custom_mapping.palette_set = true;
+        custom_mapping.custom_palette_valid = true;
+        custom_mapping.custom_palette_count = 4u;
+        custom_mapping.color_channels = 0u;
+        require(validate_overwrite_budget(custom_mapping, frame, 32u,
+                                          80u, 80u, 80u, 6400u, 1u,
+                                          summary, 0.0, 0u, 1u,
+                                          &minimum_parity, true) &&
+                    minimum_parity == 1u,
+                "0469: overwrite budget did not use the valid custom palette profile");
+        ImageMappingConfig oversized_custom_mapping;
+        oversized_custom_mapping.palette_set = true;
+        oversized_custom_mapping.custom_palette_valid = true;
+        oversized_custom_mapping.custom_palette_count = 17u;
+        oversized_custom_mapping.color_channels = 3u;
+        require(!validate_overwrite_budget(oversized_custom_mapping, frame, 32u,
+                                           80u, 80u, 80u, 6400u, 1u,
+                                           summary, 0.0, 0u, 1u,
+                                           &minimum_parity, true),
+                "0469: overwrite budget accepted an unsupported custom palette profile");
     }});
     cases.push_back({"0470_overwrite_budget_rejects_invalid_capacity","Overwrite budget rejects capacity overflow and undersized pages",[](const fs::path&){
         ImageMappingConfig mapping;
@@ -16040,14 +16282,29 @@ static std::vector<TestCase> build_cases() {
                 "0175: archive setup allocation failed");
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
-        minify_allocation_failure_at = 2ul;
+        minify_allocation_failure_at = 3ul;
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int descriptors_after = count_open_descriptors();
         unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long allocation_count = minify_allocation_count;
         minify_allocation_failure_at = 0ul;
         require(failed_allocation_size != 0ul,
                 "0175: selected relative-path allocation did not fail");
+        require(allocation_count == 3ul,
+                "0175: selected allocation did not reach the relative-path join");
         require(!collected,
                 "0175: archive collection succeeded after relative-path allocation failed");
+        require(descriptors_after == descriptors_before,
+                "0175: relative-path allocation failure leaked the directory descriptor");
         require(archive.path_registry.size == sizeof("input") &&
                     memcmp(archive.path_registry.data, "input", sizeof("input")) == 0,
                 "0175: failed relative-path join registered a partial path");
@@ -16063,14 +16320,33 @@ static std::vector<TestCase> build_cases() {
                 "0176: archive setup allocation failed");
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
-        minify_allocation_failure_at = 1ul;
+        minify_allocation_failure_at = 2ul;
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int descriptors_after = count_open_descriptors();
         unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long allocation_count = minify_allocation_count;
         minify_allocation_failure_at = 0ul;
         require(failed_allocation_size != 0ul,
                 "0176: selected filesystem-path allocation did not fail");
+        require(allocation_count == 2ul &&
+                    failed_allocation_size >= input.string().size() + sizeof("payload.bin") + 1u,
+                "0176: selected allocation missed the filesystem-path join (count=" +
+                    std::to_string(allocation_count) + ", size=" +
+                    std::to_string(failed_allocation_size) + ", expected=" +
+                    std::to_string(input.string().size() + sizeof("payload.bin") + 1u) + ")");
         require(!collected,
                 "0176: filesystem-path allocation failure was not returned cleanly");
+        require(descriptors_after == descriptors_before,
+                "0176: filesystem-path allocation failure leaked the directory descriptor");
     }});
     cases.push_back({"0177_archive_collect_open_failure","Archive collection fails when the input directory cannot be opened",[](const fs::path&){
         const std::string id = "0177_archive_collect_open_failure";
@@ -20195,30 +20471,19 @@ static std::vector<TestCase> build_cases() {
                          fs::path protected_random_output = work / "protected_random_pages";
                          fs::path protected_random_diagnostics =
                              work / "protected_random.stderr";
-                         pid_t protected_random_child = ::fork();
-                         require(protected_random_child >= 0,
-                                 id + ": could not fork protected random-fill failure case");
-                         if (protected_random_child == 0) {
-                             makocode::makocode_test_fail_stealth_random = true;
-                             std::pair<int, std::string> result = run_direct({
-                                 "--input=" + payload.string(),
-                                 "--password-cli=protected-container-password",
-                                 "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
-                                 "--page-width=1000", "--page-height=1000",
-                                 "--output-dir=" + protected_random_output.string(),
-                                 "--prefix=protected-random"},
-                                 protected_random_diagnostics);
-                             _exit(result.first == 1 && result.second ==
-                                       "encode: failed to construct protected data section\n" &&
-                                       !makocode::makocode_test_fail_stealth_random
-                                       ? 0 : 1);
-                         }
-                         int protected_random_wait_status = 0;
-                         require(::waitpid(protected_random_child,
-                                           &protected_random_wait_status, 0) ==
-                                     protected_random_child &&
-                                     WIFEXITED(protected_random_wait_status) &&
-                                     WEXITSTATUS(protected_random_wait_status) == 0,
+                         makocode::makocode_test_fail_stealth_random = true;
+                         std::pair<int, std::string> protected_random_failure = run_direct({
+                             "--input=" + payload.string(),
+                             "--password-cli=protected-container-password",
+                             "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb",
+                             "--page-width=1000", "--page-height=1000",
+                             "--output-dir=" + protected_random_output.string(),
+                             "--prefix=protected-random"},
+                             protected_random_diagnostics);
+                         require(protected_random_failure.first == 1 &&
+                                     protected_random_failure.second ==
+                                         "encode: failed to construct protected data section\n" &&
+                                     !makocode::makocode_test_fail_stealth_random,
                                  id + ": protected container random-fill failure was not propagated");
                          require(ppm_paths(protected_random_output,
                                            "protected-random").empty(),
@@ -20299,6 +20564,41 @@ static std::vector<TestCase> build_cases() {
                                      hidden_archive_finalize.second ==
                                          "encode: failed to finalize hidden archive\n",
                                  id + ": hidden archive finalization failure was not reported");
+                     }});
+    cases.push_back({"0602_embedded_cli_unknown_command",
+                     "Embedded CLI reports an unknown command with status 2",
+                     [](const fs::path&) {
+                         char executable[] = "makocode";
+                         char command[] = "unknown-embedded-test-command";
+                         char* cli_argv[] = {executable, command};
+                         int saved_stdout = dup(STDOUT_FILENO);
+                         int saved_stderr = dup(STDERR_FILENO);
+                         int sink = open("/dev/null", O_WRONLY);
+                         if (saved_stdout < 0 || saved_stderr < 0 || sink < 0) {
+                             if (saved_stdout >= 0) close(saved_stdout);
+                             if (saved_stderr >= 0) close(saved_stderr);
+                             if (sink >= 0) close(sink);
+                             throw Failure("could not prepare CLI output redirection");
+                         }
+                         int stdout_redirected = dup2(sink, STDOUT_FILENO);
+                         int stderr_redirected = dup2(sink, STDERR_FILENO);
+                         close(sink);
+                         if (stdout_redirected < 0 || stderr_redirected < 0) {
+                             (void)dup2(saved_stdout, STDOUT_FILENO);
+                             (void)dup2(saved_stderr, STDERR_FILENO);
+                             close(saved_stdout);
+                             close(saved_stderr);
+                             throw Failure("could not suppress embedded CLI output");
+                         }
+                         int result = makocode_embedded_cli_main(2, cli_argv);
+                         int stdout_restored = dup2(saved_stdout, STDOUT_FILENO);
+                         int stderr_restored = dup2(saved_stderr, STDERR_FILENO);
+                         close(saved_stdout);
+                         close(saved_stderr);
+                         require(stdout_restored >= 0 && stderr_restored >= 0,
+                                 "could not restore CLI output descriptors");
+                         require(result == 2,
+                                 "embedded CLI did not return status 2 for an unknown command");
                      }});
     return cases;
 }
@@ -20538,7 +20838,8 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[2], "password-sigtstp-probe") == 0) {
             struct sigaction action = {};
             struct sigaction previous = {};
-            action.sa_handler = +[](int) { ::_exit(42); };
+            test_password_sigtstp_received = 0;
+            action.sa_handler = +[](int) { test_password_sigtstp_received = 1; };
             sigemptyset(&action.sa_mask);
             if (::sigaction(SIGTSTP, &action, &previous) != 0) return 2;
             char buffer[32] = {};
@@ -20546,7 +20847,7 @@ int main(int argc, char** argv) {
             bool result = makocode_platform_read_password(
                 buffer, sizeof(buffer), &length, "Password: ");
             ::sigaction(SIGTSTP, &previous, nullptr);
-            return result ? 1 : 0;
+            return !result && test_password_sigtstp_received ? 0 : 1;
         }
         if (std::strcmp(argv[2], "password-setup-failure-probe") == 0) {
             ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_CALLED");
@@ -20558,6 +20859,19 @@ int main(int argc, char** argv) {
             return !result && length == 0u && buffer[0] == '\0' &&
                            !::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_CALLED") &&
                            !::getenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED")
+                       ? 0
+                       : 1;
+        }
+        if (std::strcmp(argv[2], "password-restore-track-probe") == 0) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_CALLED");
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED");
+            char buffer[32] = {};
+            size_t length = 0u;
+            bool result = makocode_platform_read_password(
+                buffer, sizeof(buffer), &length, "Password: ");
+            return result && length > 0u &&
+                           ::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_CALLED") &&
+                           ::getenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED")
                        ? 0
                        : 1;
         }
@@ -20768,8 +21082,13 @@ int main(int argc, char** argv) {
         std::vector<const TestCase*> main_thread_cases;
         std::vector<const TestCase*> isolated_cases;
         for (const auto& test : cases) {
-            if (test.id == "0123_metadata_pages" ||
-                test.id == "0345_forced_small_tile_angle_retry") {
+            if (test.id == "0602_embedded_cli_unknown_command" ||
+                test.id == "0510_affine_search_retries_negative_angle" ||
+                test.id == "0513_affine_search_rejects_uniform_noncompact_scan" ||
+                test.id == "0123_metadata_pages" ||
+                test.id == "0345_forced_small_tile_angle_retry" ||
+                test.id == "0138_interactive_password" ||
+                test.id == "0176_archive_collect_join_fs_alloc_failure") {
                 startup_cases.push_back(&test);
             } else if (test.id == "0507_affine_search_accounts_for_footer_shift_on_nonsquare_scan" ||
                        test.id == "0509_affine_search_recovers_anisotropic_centered_scan") {
@@ -20787,7 +21106,6 @@ int main(int argc, char** argv) {
                        test.id == "0349_rgb_override_rejects_pixel_buffer_allocation_failure" ||
                        test.id == "0392_downsample_preflight_skips_failed_target_allocation" ||
                        test.id == "0175_archive_collect_join_rel_alloc_failure" ||
-                       test.id == "0176_archive_collect_join_fs_alloc_failure" ||
                        test.id == "0196_join_fs_path_allocation_failure" ||
                        test.id == "0199_archive_path_registry_allocation_failure" ||
                        test.id == "0201_read_entire_file_close_failure" ||

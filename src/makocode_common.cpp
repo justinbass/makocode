@@ -8105,8 +8105,7 @@ static const ReedSolomonTables& rs_tables() {
         return true;
     }();
     (void)initialized;
-    return tables;
-}
+    return tables; }
 
 static void rs_ensure_tables() {
     (void)rs_tables();
@@ -8638,6 +8637,81 @@ namespace MetadataTile {
 
 
     static thread_local u32 g_decode_palette_override_count = 0u;
+
+    static bool affine_raster_fit_matches(u32 width_pixels,
+                                          u32 height_pixels,
+                                          double predicted_width,
+                                          double predicted_height,
+                                          double width_tolerance,
+                                          double height_tolerance) {
+        bool has_clear_raster_padding =
+            (double)width_pixels - predicted_width > width_tolerance ||
+            (double)height_pixels - predicted_height > height_tolerance;
+        if (!has_clear_raster_padding) {
+            return fabs(predicted_width - (double)width_pixels) <= width_tolerance &&
+                   fabs(predicted_height - (double)height_pixels) <= height_tolerance;
+        }
+
+        return false;
+    }
+
+    static bool active_page_bounds_are_usable(u32 width_pixels,
+                                              u32 height_pixels,
+                                              u32 data_height_pixels,
+                                              u32 first_row,
+                                              u32 last_row,
+                                              u32 first_column,
+                                              u32 last_column,
+                                              u32 active_width,
+                                              u32 active_height,
+                                              bool matches_expected_page_bounds) {
+        if (first_row == 0u || last_row + 1u >= height_pixels ||
+            first_column == 0u || last_column + 1u >= width_pixels ||
+            active_height < TILE_SIDE || active_width < TILE_SIDE) {
+            return false;
+        }
+
+        if (matches_expected_page_bounds) return true;
+
+        double active_center_x = ((double)first_column + (double)last_column) * 0.5;
+        double active_center_y = ((double)first_row + (double)last_row) * 0.5;
+        double image_center_x = ((double)width_pixels - 1.0) * 0.5;
+        double image_center_y = ((double)data_height_pixels - 1.0) * 0.5;
+        return (double)active_height >= (double)height_pixels * 0.90 &&
+               (double)active_width >= (double)width_pixels * 0.90 &&
+               fabs(active_center_x - image_center_x) <= (double)width_pixels * 0.15 &&
+               fabs(active_center_y - image_center_y) <= (double)data_height_pixels * 0.15;
+    }
+
+    static u32 centered_search_angle_candidates(double max_abs_angle_degrees,
+                                                double* out_angles,
+                                                u32 capacity) {
+        if (!out_angles || capacity == 0u || max_abs_angle_degrees < 0.0) return 0u;
+        u32 count = 0u;
+        for (int angle_step = 0;
+             (double)angle_step * 0.5 <= max_abs_angle_degrees + 1e-9;
+             ++angle_step) {
+            double angle = (double)angle_step * 0.5;
+            for (int angle_direction = 0;
+                 angle_direction < (angle_step == 0 ? 1 : 2);
+                 ++angle_direction) {
+                if (count >= capacity) return count;
+                out_angles[count++] = angle_direction == 0 ? angle : -angle;
+            }
+        }
+        return count;
+    }
+
+    template <typename TryAngle>
+    static bool for_each_centered_search_angle(const double* angles,
+                                               u32 count,
+                                               TryAngle try_angle) {
+        if (!angles) return false;
+        for (u32 angle_index = 0u; angle_index < count; ++angle_index) {
+            if (try_angle(angles[angle_index])) return true;
+        }
+        return false;
+    }
 
     // Scratch sampling window. The encoded metadata footprint is derived from
     // its content; this size is only used by the existing scan samplers.
@@ -11034,8 +11108,6 @@ namespace MetadataTile {
             while (last_column > first_column && column_support[last_column] < column_threshold) --last_column;
             double active_center_x = ((double)first_column + (double)last_column) * 0.5;
             double active_center_y = ((double)first_row + (double)last_row) * 0.5;
-            double image_center_x = ((double)width_pixels - 1.0) * 0.5;
-            double image_center_y = ((double)data_height_pixels - 1.0) * 0.5;
             u32 active_width = first_column <= last_column
                                    ? last_column - first_column + 1u
                                    : 0u;
@@ -11049,14 +11121,11 @@ namespace MetadataTile {
                 (double)active_height <= (double)expected_logical_height * 6.0 &&
                 fabs((double)active_width / (double)active_height -
                      (double)expected_logical_width / (double)expected_logical_height) <= 0.15;
-            if (first_row > 0u && last_row + 1u < height_pixels &&
-                first_column > 0u && last_column + 1u < width_pixels &&
-                active_height >= TILE_SIDE && active_width >= TILE_SIDE &&
-                (matches_expected_page_bounds ||
-                 ((double)active_height >= (double)height_pixels * 0.90 &&
-                  (double)active_width >= (double)width_pixels * 0.90 &&
-                  fabs(active_center_x - image_center_x) <= (double)width_pixels * 0.15 &&
-                  fabs(active_center_y - image_center_y) <= (double)data_height_pixels * 0.15))) {
+            if (active_page_bounds_are_usable(width_pixels, height_pixels,
+                                              data_height_pixels, first_row, last_row,
+                                              first_column, last_column,
+                                              active_width, active_height,
+                                              matches_expected_page_bounds)) {
                 active_page_x0 = first_column;
                 active_page_x1 = last_column;
                 active_page_y0 = first_row;
@@ -11194,15 +11263,9 @@ namespace MetadataTile {
                 }
                 return true;
             }
-            bool has_clear_raster_padding =
-                (double)width_pixels - predicted_width > width_tolerance ||
-                (double)height_pixels - predicted_height > height_tolerance;
-            if (!has_clear_raster_padding) {
-                return fabs(predicted_width - (double)width_pixels) <= width_tolerance &&
-                       fabs(predicted_height - (double)height_pixels) <= height_tolerance;
-            }
-
-            return false;
+            return affine_raster_fit_matches(width_pixels, height_pixels,
+                                             predicted_width, predicted_height,
+                                             width_tolerance, height_tolerance);
         };
         auto affine_metadata_plausible = [&](const Values& values) -> bool {
             return values.page_bits > 0u;
@@ -11288,19 +11351,13 @@ namespace MetadataTile {
         // Low-resolution tiles have narrow valid pitch intervals; a coarse
         // 0.10 step can lock refinement onto an unrelated repeated header.
         const double kPitchSearchStep = compact_image_search && fine_pitch_search ? 0.025 : 0.10;
-        const double kAngleStepCoarse = 0.5;
         double angle_search_limit = compact_image_search && max_abs_angle_degrees > 1.5
                                         ? 1.5
                                         : max_abs_angle_degrees;
         double angle_candidates[201];
-        u32 angle_candidate_count = 0u;
-        angle_candidates[angle_candidate_count++] = 0.0;
-        for (double magnitude = kAngleStepCoarse;
-             magnitude <= angle_search_limit + 1e-9;
-             magnitude += kAngleStepCoarse) {
-            angle_candidates[angle_candidate_count++] = magnitude;
-            angle_candidates[angle_candidate_count++] = -magnitude;
-        }
+        u32 angle_candidate_count = centered_search_angle_candidates(
+            angle_search_limit, angle_candidates,
+            (u32)(sizeof(angle_candidates) / sizeof(angle_candidates[0])));
 
         u32 compact_monochrome_refinement_attempts = 0u;
         auto try_fast_affine = [&](const AffineParams& affine) -> bool {
@@ -12168,32 +12225,27 @@ namespace MetadataTile {
             }
             double centered_pitch_step = 0.025;
             int centered_pitch_steps = (int)ceil(pitch_anchor * 0.75 / centered_pitch_step);
-            for (int angle_step = 0;
-                 (double)angle_step * 0.5 <= max_abs_angle_degrees + 1e-9;
-                 ++angle_step) {
-                double angle = (double)angle_step * 0.5;
-                for (int angle_direction = 0;
-                     angle_direction < (angle_step == 0 ? 1 : 2);
-                     ++angle_direction) {
-                    double signed_angle = angle_direction == 0 ? angle : -angle;
-                    double angle_rad = signed_angle *
-                                       (3.14159265358979323846 / 180.0);
-                    double cosine = cos(angle_rad);
-                    double sine = sin(angle_rad);
-                    for (int pitch_step = 0; pitch_step <= centered_pitch_steps; ++pitch_step) {
-                        for (int pitch_direction = 0;
-                             pitch_direction < (pitch_step == 0 ? 1 : 2);
-                             ++pitch_direction) {
-                            double pitch = pitch_anchor +
-                                           (pitch_direction == 0 ? 1.0 : -1.0) *
-                                           (double)pitch_step * centered_pitch_step;
-                            if (pitch < pitch_min || pitch > pitch_max) continue;
-                            double max_footer_center_offset =
-                                fabs((double)width_pixels / (double)height_pixels - 1.0) > 0.05
-                                    ? (double)height_pixels / (2.0 * pitch)
-                                    : 4.0;
-                            if (max_footer_center_offset > 128.0) max_footer_center_offset = 128.0;
-                            u32 footer_center_steps = (u32)floor(max_footer_center_offset / 4.0);
+            if (for_each_centered_search_angle(
+                    angle_candidates, angle_candidate_count,
+                    [&](double angle_degrees) -> bool {
+                double angle_rad = angle_degrees *
+                                   (3.14159265358979323846 / 180.0);
+                double cosine = cos(angle_rad);
+                double sine = sin(angle_rad);
+                for (int pitch_step = 0; pitch_step <= centered_pitch_steps; ++pitch_step) {
+                    for (int pitch_direction = 0;
+                         pitch_direction < (pitch_step == 0 ? 1 : 2);
+                         ++pitch_direction) {
+                        double pitch = pitch_anchor +
+                                       (pitch_direction == 0 ? 1.0 : -1.0) *
+                                       (double)pitch_step * centered_pitch_step;
+                        if (pitch < pitch_min || pitch > pitch_max) continue;
+                        double max_footer_center_offset =
+                            fabs((double)width_pixels / (double)height_pixels - 1.0) > 0.05
+                                ? (double)height_pixels / (2.0 * pitch)
+                                : 4.0;
+                        if (max_footer_center_offset > 128.0) max_footer_center_offset = 128.0;
+                        u32 footer_center_steps = (u32)floor(max_footer_center_offset / 4.0);
                             for (u32 footer_index = 0u;
                                  footer_index <= footer_center_steps;
                                  ++footer_index) {
@@ -12384,10 +12436,8 @@ namespace MetadataTile {
                             }
                         }
                     }
-                }
-            }
-
-
+                return false;
+            })) return true;
         }
         double fast_pitch_span = 0.75;
         int fast_pitch_steps = (int)ceil(fast_pitch_span / 0.025);

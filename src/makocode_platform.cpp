@@ -533,7 +533,12 @@ extern "C" bool makocode_platform_read_password(char* buffer,
         timeout.tv_usec = 100000;
         int ready;
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_PASSWORD_SELECT_EINTR")) {
+        if (used > 0u &&
+            ::getenv("MAKOCODE_TEST_PASSWORD_SELECT_FAIL_AFTER_READ")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_SELECT_FAIL_AFTER_READ");
+            errno = EIO;
+            ready = -1;
+        } else if (::getenv("MAKOCODE_TEST_PASSWORD_SELECT_EINTR")) {
             ::unsetenv("MAKOCODE_TEST_PASSWORD_SELECT_EINTR");
             errno = EINTR;
             ready = -1;
@@ -549,10 +554,6 @@ extern "C" bool makocode_platform_read_password(char* buffer,
             break;
         }
         if (ready == 0) continue;
-        if (!FD_ISSET(fd, &readable)) {
-            ok = false;
-            break;
-        }
         if (password_prompt_signal) break;
         char ch = '\0';
 #ifdef MAKOCODE_TEST_BUILD
@@ -644,8 +645,14 @@ extern "C" bool makocode_platform_read_password(char* buffer,
             ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_FAIL");
             errno = EIO;
             ok = false;
-        } else if (::fcntl(fd, F_SETFL, original_flags) != 0) {
-            ok = false;
+        } else {
+            int restore_flags = ::fcntl(fd, F_SETFL, original_flags);
+            if (::getenv("MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_SYSCALL_FAIL")) {
+                ::unsetenv("MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_SYSCALL_FAIL");
+                errno = EIO;
+                restore_flags = -1;
+            }
+            if (restore_flags != 0) ok = false;
         }
     }
 #else
@@ -653,6 +660,10 @@ extern "C" bool makocode_platform_read_password(char* buffer,
 #endif
     if (!write_terminal_text(fd, "\n", 1u)) ok = false;
 #ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR");
+        ::close(fd);
+    }
     if (::getenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL");
         ::close(fd);
