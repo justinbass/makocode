@@ -250,6 +250,12 @@ extern "C" int makocode_platform_is_symlink(const char* path) {
 
 extern "C" int makocode_platform_create_directory(const char* path) {
 #ifdef MAKOCODE_TEST_BUILD
+    const char* disappeared_race_path =
+        ::getenv("MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH");
+    if (disappeared_race_path && path && ::strcmp(path, disappeared_race_path) == 0 &&
+        ::mkdir(path, 0700) == 0) {
+        return ::rmdir(path) == 0 ? 1 : -1;
+    }
     const char* race_path = ::getenv("MAKOCODE_TEST_CREATE_DIR_RACE_PATH");
     if (race_path && path && ::strcmp(path, race_path) == 0 &&
         ::mkdir(path, 0700) == 0) {

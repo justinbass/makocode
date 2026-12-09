@@ -7618,6 +7618,17 @@ static std::vector<TestCase> build_cases() {
         require(result.err.find("unknown option") == std::string::npos,
                 "0206: invalid page height was not reported as a parse failure");
     }});
+    cases.push_back({"0221_cli_rejects_page_height_above_u32","Page-height parser rejects values that do not fit its stored type",[](const fs::path&){
+        char option[] = "--page-height=4294967296";
+        char* args[] = {option};
+        int arg_index = 0;
+        bool handled = false;
+        ImageMappingConfig mapping;
+        require(!process_image_mapping_option(1, args, &arg_index, mapping, "encode", &handled),
+                "0221: parser accepted a page height above the u32 limit");
+        require(!handled && !mapping.page_height_set,
+                "0221: rejected page height changed the mapping");
+    }});
     cases.push_back({"0207_cli_rejects_empty_page_height","CLI rejects an empty page-height value",[](const fs::path& work){
         ProcessResult result = run_cli(work, {"encode", "--page-height="}, "empty_page_height");
         expect_failure(result, "0207 empty page height");
@@ -7662,6 +7673,17 @@ static std::vector<TestCase> build_cases() {
                 "0210: parser accepted a zero page width");
         require(!handled && !mapping.page_width_set,
                 "0210: rejected page width changed the mapping");
+    }});
+    cases.push_back({"0223_cli_rejects_page_width_above_u32","Page-width parser rejects values that do not fit its stored type",[](const fs::path&){
+        char option[] = "--page-width=4294967296";
+        char* args[] = {option};
+        int arg_index = 0;
+        bool handled = false;
+        ImageMappingConfig mapping;
+        require(!process_image_mapping_option(1, args, &arg_index, mapping, "encode", &handled),
+                "0223: parser accepted a page width above the u32 limit");
+        require(!handled && !mapping.page_width_set,
+                "0223: rejected page width changed the mapping");
     }});
     cases.push_back({"0211_cli_rejects_empty_page_width","Page-width parser rejects an empty value",[](const fs::path&){
         char option[] = "--page-width=";
@@ -7733,6 +7755,17 @@ static std::vector<TestCase> build_cases() {
         require(!handled && !mapping.palette_set,
                 "0216: out-of-range argument changed the mapping");
     }});
+    cases.push_back({"0224_cli_rejects_negative_mapping_index","Image-mapping parser rejects a negative argument index",[](const fs::path&){
+        char option[] = "--palette";
+        char* args[] = {option};
+        int arg_index = -1;
+        bool handled = true;
+        ImageMappingConfig mapping;
+        require(!process_image_mapping_option(1, args, &arg_index, mapping, "encode", &handled),
+                "0224: parser accepted a negative argument index");
+        require(!handled && !mapping.palette_set,
+                "0224: negative argument index changed the mapping");
+    }});
     cases.push_back({"0217_cli_rejects_too_small_fiducial_spacing","Fiducial spacing parser rejects a value below the marker size",[](const fs::path&){
         char option[] = "--fiducial-spacing=1";
         char* args[] = {option};
@@ -7743,6 +7776,17 @@ static std::vector<TestCase> build_cases() {
                 "0217: parser accepted fiducial spacing smaller than the marker");
         require(!handled && defaults.spacing_pixels == 24u,
                 "0217: rejected fiducial spacing changed defaults");
+    }});
+    cases.push_back({"0590_cli_rejects_oversized_fiducial_spacing","Fiducial spacing parser rejects a value above the 32-bit range",[](const fs::path&){
+        char option[] = "--fiducial-spacing=4294967296";
+        char* args[] = {option};
+        int arg_index = 0;
+        bool handled = true;
+        FiducialGridDefaults defaults;
+        require(!process_fiducial_spacing_option(1, args, &arg_index, defaults, "encode", &handled),
+                "0590: parser accepted fiducial spacing above UINT32_MAX");
+        require(!handled && defaults.spacing_pixels == 24u,
+                "0590: rejected fiducial spacing changed defaults");
     }});
     cases.push_back({"0218_cli_rejects_non_numeric_fiducial_spacing","Fiducial spacing parser rejects non-numeric values",[](const fs::path&){
         char option[] = "--fiducial-spacing=abc";
@@ -7788,6 +7832,12 @@ static std::vector<TestCase> build_cases() {
                 "0221: parser accepted an argument index equal to arg_count");
         require(!handled,
                 "0221: out-of-range argument index was marked handled");
+        arg_index = -1;
+        handled = true;
+        require(!process_fiducial_spacing_option(1, args, &arg_index, defaults, "encode", &handled),
+                "0221: parser accepted a negative argument index");
+        require(!handled && defaults.spacing_pixels == 24u,
+                "0221: negative argument index changed parser state");
     }});
     cases.push_back({"0585_encode_rejects_invalid_fiducial_spacing",
                      "Encoding propagates an invalid fiducial spacing option",
@@ -7831,6 +7881,8 @@ static std::vector<TestCase> build_cases() {
         require(encoder.set_payload((const u8*)payload, sizeof(payload) - 1u) &&
                     encoder.build(),
                 id + ": could not build the palette-symbol stream");
+        require(encoder.ecc_info().palette_symbol_stream,
+                id + ": fixture did not produce a palette-symbol stream");
         makocode::ByteBuffer frame;
         u64 frame_bit_count = 0u;
         require(build_frame_bits(encoder, frame, frame_bit_count),
@@ -8095,6 +8147,63 @@ static std::vector<TestCase> build_cases() {
         }
         require(colored_tag_symbols > 0u,
                 id + ": tag rows lack a non-endpoint palette symbol");
+        require(tile.metadata_length_prefix_bits > 0u,
+                id + ": fixture lacks metadata length-prefix cells");
+        u32 rendered_length_prefix_bits = 0u;
+        bool rendered_metadata_square_top_edge = false;
+        for (usize square_cell = 0u;
+             square_cell < (usize)tile.metadata_length_prefix_bits; ++square_cell) {
+            u32 x = tile.metadata_square_x0 +
+                    (u32)(square_cell % tile.metadata_square_side);
+            u32 y = tile.metadata_square_y0 +
+                    (u32)(square_cell / tile.metadata_square_side);
+            if (y == tile.metadata_square_y0) rendered_metadata_square_top_edge = true;
+            usize cell = (usize)y * MetadataTile::TILE_SIDE + x;
+            require(active_mask.data[cell] != 0u,
+                    id + ": metadata length-prefix cell is not active");
+            u32 symbol = tile_bits.data[cell];
+            require(symbol < tile.palette_count,
+                    id + ": metadata length-prefix symbol is outside its palette");
+            int pixel_x = tile_x + (int)x;
+            int pixel_y = tile_y + (int)y;
+            usize pixel = ((usize)pixel_y * image.width + (usize)pixel_x) * 3u;
+            const PaletteColor& expected = tile.palette[symbol];
+            require((u8)image.pixels[pixel] == expected.r &&
+                        (u8)image.pixels[pixel + 1u] == expected.g &&
+                        (u8)image.pixels[pixel + 2u] == expected.b,
+                    id + ": metadata length-prefix bit rendered with the wrong color");
+            ++rendered_length_prefix_bits;
+        }
+        require(rendered_length_prefix_bits == tile.metadata_length_prefix_bits,
+                id + ": metadata length-prefix bits were not all rendered");
+        require(rendered_metadata_square_top_edge,
+                id + ": metadata square top edge had no rendered length-prefix pixel");
+        usize metadata_symbol_end = (usize)tile.metadata_length_prefix_bits +
+                                    (usize)tile.metadata_symbol_count;
+        u32 rendered_metadata_symbols = 0u;
+        for (usize square_cell = (usize)tile.metadata_length_prefix_bits;
+             square_cell < metadata_symbol_end; ++square_cell) {
+            u32 x = tile.metadata_square_x0 +
+                    (u32)(square_cell % tile.metadata_square_side);
+            u32 y = tile.metadata_square_y0 +
+                    (u32)(square_cell / tile.metadata_square_side);
+            usize cell = (usize)y * MetadataTile::TILE_SIDE + x;
+            if (!active_mask.data[cell]) continue;
+            u32 symbol = tile_bits.data[cell];
+            require(symbol < tile.palette_count,
+                    id + ": metadata square contains a symbol outside its palette");
+            int pixel_x = tile_x + (int)x;
+            int pixel_y = tile_y + (int)y;
+            usize pixel = ((usize)pixel_y * image.width + (usize)pixel_x) * 3u;
+            const PaletteColor& expected = tile.palette[symbol];
+            require((u8)image.pixels[pixel] == expected.r &&
+                        (u8)image.pixels[pixel + 1u] == expected.g &&
+                        (u8)image.pixels[pixel + 2u] == expected.b,
+                    id + ": metadata square symbol rendered with the wrong color");
+            ++rendered_metadata_symbols;
+        }
+        require(rendered_metadata_symbols == tile.metadata_symbol_count,
+                id + ": metadata square symbols were not all rendered");
     }});
     cases.push_back({"0225_render_rejects_overlapping_rank_map_cache","Page rendering rejects an overlapping rank-map cache",[](const fs::path&){
         const std::string id = "0225_render_rejects_overlapping_rank_map_cache";
@@ -8586,6 +8695,17 @@ static std::vector<TestCase> build_cases() {
         }
         require(mask_pixels == reserved_pixels,
                 "0242: reservation count differed from unique mask pixels");
+        makocode::ByteBuffer sparse_mask;
+        u64 masked_sparse_pixels = 0u;
+        u64 counted_sparse_pixels = 0u;
+        require(compute_fiducial_marker_mask(80u, 80u, 80u, masked_sparse_pixels,
+                                             &sparse_mask, true, 2u, 2u, 40u),
+                "0242: could not build a sparse fiducial mask");
+        require(compute_fiducial_marker_mask(80u, 80u, 80u, counted_sparse_pixels,
+                                             0, true, 2u, 2u, 40u),
+                "0242: could not count fiducial pixels without a mask");
+        require(masked_sparse_pixels == counted_sparse_pixels,
+                "0242: allocation-free reservation count differed from mask count");
     }});
     cases.push_back({"0299_fiducial_mask_clips_out_of_page_markers","Fiducial masks clip markers that begin outside the page",[](const fs::path&){
         makocode::ByteBuffer mask;
@@ -14392,6 +14512,206 @@ static std::vector<TestCase> build_cases() {
                 id + ": failed erasure-map append was not reported at its allocation site");
     }});
     cases.push_back({"0113_footer_features","Footer wrapping, page selection, over-barcode ECC, and page bounds",[](const fs::path&){footer_features_case();}});
+    cases.push_back({"0641_footer_over_barcode_paints_payload_text","Over-barcode footer glyphs are drawn on active payload pixels",[](const fs::path&){
+        const std::string id = "0641_footer_over_barcode_paints_payload_text";
+        ImageMappingConfig mapping;
+        makocode::EncoderContext encoder;
+        encoder.config.palette_size = 2u;
+        encoder.config.ecc_redundancy = 0.75;
+        std::vector<u8> payload(16384u);
+        u32 payload_state = 0xA59C7D31u;
+        for (usize i = 0u; i < payload.size(); ++i) {
+            payload_state ^= payload_state << 13u;
+            payload_state ^= payload_state >> 17u;
+            payload_state ^= payload_state << 5u;
+            payload[i] = (u8)payload_state;
+        }
+        require(encoder.set_payload(payload.data(), payload.size()) &&
+                    encoder.build(),
+                id + ": could not build the palette-symbol stream");
+        makocode::ByteBuffer frame;
+        u64 frame_bit_count = 0u;
+        require(build_frame_bits(encoder, frame, frame_bit_count),
+                id + ": could not build frame bits");
+        makocode::PaletteSymbolProfile symbol_profile;
+        require(makocode::palette_symbol_profile(2u, symbol_profile) &&
+                    (frame_bit_count & 31u) == 0u,
+                id + ": could not initialize the binary palette symbols");
+        u32 bright_symbol = symbol_profile.field_order;
+        for (u32 value = 0u; value < symbol_profile.field_order; ++value) {
+            u8 dots[8];
+            bool all_bright = makocode::palette_symbol_to_dots(symbol_profile, value, dots);
+            for (u32 dot = 0u; dot < 8u; ++dot) all_bright = all_bright && dots[dot] == 1u;
+            if (all_bright) {
+                bright_symbol = value;
+                break;
+            }
+        }
+        require(bright_symbol < symbol_profile.field_order,
+                id + ": could not find an all-bright palette symbol");
+        for (usize offset = 0u; offset + 4u <= frame.size; offset += 4u) {
+            write_le_u32(frame.data + offset, bright_symbol);
+        }
+        static const char footer_text[] = "#";
+        PageFooterConfig footer_config;
+        footer_config.text = footer_text;
+        footer_config.text_length = sizeof(footer_text) - 1u;
+        footer_config.over_barcode = true;
+        FooterLayout footer;
+        const u32 width = 180u, height = 180u;
+        u32 data_height = 0u;
+        u64 bits_per_page = 0u, page_count = 0u;
+        require(compute_page_layout(mapping, footer_config, frame_bit_count,
+                                    width, height, footer, data_height,
+                                    bits_per_page, page_count, &encoder.ecc_info(),
+                                    0.0, encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget) &&
+                    page_count >= 1u && footer.over_barcode && data_height == height,
+                id + ": could not lay out the over-barcode footer page");
+        makocode::ByteBuffer with_footer, without_footer;
+        MetadataTile::PayloadRankMapCache rank_cache;
+        bool previous_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = true;
+        bool previous_record_allocations = record_platform_allocation_sizes;
+        platform_allocation_sizes.clear();
+        record_platform_allocation_sizes = true;
+        bool with_footer_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
+            &encoder.ecc_info(), 0.0, footer_text, sizeof(footer_text) - 1u,
+            footer, with_footer, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr,
+            &rank_cache, page_count);
+        record_platform_allocation_sizes = previous_record_allocations;
+        std::vector<size_t> marker_free_allocations = platform_allocation_sizes;
+        g_encode_metadata_disabled = previous_metadata_disabled;
+        bool without_footer_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
+            &encoder.ecc_info(), 0.0, nullptr, 0u, footer, without_footer,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr, nullptr,
+            page_count);
+        previous_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = false;
+        platform_allocation_sizes.clear();
+        record_platform_allocation_sizes = true;
+        makocode::ByteBuffer with_metadata;
+        MetadataTile::Values metadata_tile;
+        bool with_metadata_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
+            &encoder.ecc_info(), 0.0, nullptr, 0u, footer, with_metadata,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, &metadata_tile,
+            nullptr, page_count);
+        record_platform_allocation_sizes = previous_record_allocations;
+        std::vector<size_t> metadata_allocations = platform_allocation_sizes;
+        g_encode_metadata_disabled = previous_metadata_disabled;
+        size_t noise_buffer_capacity = 64u;
+        while (noise_buffer_capacity <
+               (size_t)MetadataTile::TILE_SIDE * MetadataTile::TILE_SIDE) {
+            noise_buffer_capacity *= 2u;
+        }
+        usize marker_free_noise_buffer_allocations = (usize)std::count(
+            marker_free_allocations.begin(), marker_free_allocations.end(),
+            noise_buffer_capacity);
+        usize metadata_noise_buffer_allocations = (usize)std::count(
+            metadata_allocations.begin(), metadata_allocations.end(),
+            noise_buffer_capacity);
+        require(with_footer_ok && without_footer_ok && with_metadata_ok &&
+                    metadata_noise_buffer_allocations == marker_free_noise_buffer_allocations + 1u,
+                id + ": metadata noise allocation counts were marker-free=" +
+                    std::to_string(marker_free_noise_buffer_allocations) +
+                    ", metadata=" + std::to_string(metadata_noise_buffer_allocations));
+        const std::string ppm_header = "P6\n180 180\n255\n";
+        require(with_footer.size == ppm_header.size() + (usize)width * height * 3u &&
+                    without_footer.size == with_footer.size &&
+                    rank_cache.page_rank_map.size == (usize)width * height * sizeof(u64),
+                id + ": rendered page or payload rank map has an unexpected size");
+        makocode::ByteBuffer fiducial_mask;
+        u64 reserved_data_pixels = 0u;
+        require(compute_fiducial_marker_mask(width, height, data_height,
+                                             reserved_data_pixels, &fiducial_mask),
+                id + ": could not rebuild the fiducial reservation mask");
+        const u64* ranks = (const u64*)rank_cache.page_rank_map.data;
+        const u64 page_segment_bits = frame_bit_count < bits_per_page
+                                          ? frame_bit_count : bits_per_page;
+        const u64 active_pixel_count = page_segment_bits / 4u;
+        require(active_pixel_count > 0u,
+                id + ": fixture has no active payload pixels");
+        u32 last_active_row = 0u;
+        for (u64 pixel = 0u; pixel < (u64)width * data_height; ++pixel) {
+            if (ranks[(usize)pixel] < active_pixel_count) {
+                last_active_row = (u32)(pixel / width);
+                if (ranks[(usize)pixel] == active_pixel_count - 1u) break;
+            }
+        }
+        FooterLayout overlay_layout = footer;
+        u32 active_rows = last_active_row + 1u;
+        overlay_layout.text_top_row = active_rows > overlay_layout.glyph_height_pixels
+                                          ? active_rows - overlay_layout.glyph_height_pixels
+                                          : 0u;
+        bool found_painted_payload_text = false;
+        const u8 expected_text_rgb[3] = {0u, 0u, 0u};
+        const u8 expected_payload_rgb[3] = {255u, 255u, 255u};
+        for (u32 row = 0u; row < data_height; ++row) {
+            for (u32 column = 0u; column < width; ++column) {
+                usize pixel = (usize)row * width + column;
+                if (!footer_is_text_pixel(footer_text, sizeof(footer_text) - 1u,
+                                          overlay_layout, column, row)) continue;
+                if (ranks[pixel] >= active_pixel_count || fiducial_mask.data[pixel] != 0u) continue;
+                usize offset = pixel * 3u;
+                if (memcmp(with_footer.data + ppm_header.size() + offset,
+                           without_footer.data + ppm_header.size() + offset, 3u) != 0) {
+                    require(memcmp(with_footer.data + ppm_header.size() + offset,
+                                   expected_text_rgb, sizeof(expected_text_rgb)) == 0 &&
+                                memcmp(without_footer.data + ppm_header.size() + offset,
+                                       expected_payload_rgb, sizeof(expected_payload_rgb)) == 0,
+                            id + ": overlay pixel did not replace bright payload with the footer color");
+                    found_painted_payload_text = true;
+                    break;
+                }
+            }
+            if (found_painted_payload_text) break;
+        }
+        require(found_painted_payload_text,
+                id + ": footer glyph was not painted over an active, unreserved payload pixel");
+        footer_config.over_barcode = false;
+        FooterLayout normal_footer;
+        u32 normal_data_height = 0u;
+        u64 normal_bits_per_page = 0u, normal_page_count = 0u;
+        require(compute_page_layout(mapping, footer_config, frame_bit_count,
+                                    width, height, normal_footer, normal_data_height,
+                                    normal_bits_per_page, normal_page_count, &encoder.ecc_info(),
+                                    0.0, encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget) &&
+                    normal_page_count >= 1u && !normal_footer.over_barcode &&
+                    normal_data_height < height,
+                id + ": could not lay out the normal footer rows");
+        makocode::ByteBuffer normal_footer_image;
+        require(encode_page_to_ppm(mapping, frame, frame_bit_count, 0u,
+                                   width, height, 1u, normal_bits_per_page,
+                                   &encoder.ecc_info(), 0.0, footer_text,
+                                   sizeof(footer_text) - 1u, normal_footer,
+                                   normal_footer_image,
+                                   encoder.ecc_info().unknown_error_budget,
+                                   encoder.ecc_info().overlay_erasure_budget,
+                                   false, nullptr, nullptr, normal_page_count),
+                id + ": could not render normal footer rows");
+        bool found_footer_text_pixel = false;
+        for (u32 row = normal_data_height; row < height && !found_footer_text_pixel; ++row) {
+            for (u32 column = 0u; column < width; ++column) {
+                if (!footer_is_text_pixel(footer_text, sizeof(footer_text) - 1u,
+                                          normal_footer, column, row)) continue;
+                usize offset = ((usize)row * width + column) * 3u;
+                require(memcmp(normal_footer_image.data + ppm_header.size() + offset,
+                               expected_text_rgb, sizeof(expected_text_rgb)) == 0,
+                        id + ": normal footer glyph pixel was not rendered in text color");
+                found_footer_text_pixel = true;
+                break;
+            }
+        }
+        require(found_footer_text_pixel,
+                id + ": normal footer glyph has no rendered text pixel");
+    }});
     cases.push_back({"0103_rs_erasures","RS erasure decoder enforces mixed correction boundaries",[](const fs::path&){rs_erasures_case();}});
     cases.push_back({"0104_canonical_tile","Canonical center tile reserves ECC and page capacity",[](const fs::path&){canonical_tile_case();}});
     cases.push_back({"0105_canonical_overlay_multipage","Canonical overlay selectors merge across multipage streams",[](const fs::path&){canonical_overlay_multipage_case();}});
@@ -15180,6 +15500,23 @@ static std::vector<TestCase> build_cases() {
                     std::string((const char*)contents, sizeof(contents)),
                 id + ": extracted file bytes did not match the archive entry");
     }});
+    cases.push_back({"0635_archive_extraction_accepts_null_output_dir","Archive extraction accepts a null output directory",[](const fs::path&){
+        const std::string id = "0635_archive_extraction_accepts_null_output_dir";
+        fs::path work = make_work_dir(id);
+        std::string relative_work = fs::relative(work, fs::current_path()).generic_string();
+        std::string relative_entry = (fs::path(relative_work) / "payload.bin").generic_string();
+        const u8 contents[] = {'n', 'u', 'l', 'l'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, relative_entry.c_str(), contents, sizeof(contents)) &&
+                    archive_finalize(archive),
+                id + ": archive setup failed");
+        require(unpack_archive_to_directory(archive.buffer, 0),
+                id + ": extraction rejected a null output directory");
+        require(read_file(relative_entry) == std::string((const char*)contents, sizeof(contents)),
+                id + ": extracted bytes differed from the archive entry");
+        require(fs::remove(relative_entry), id + ": extracted file cleanup failed");
+    }});
     cases.push_back({"0627_archive_parses_and_extracts_zero_length_file","Archive parsing and extraction preserve a zero-length regular file",[](const fs::path&){
         const std::string id = "0627_archive_parses_and_extracts_zero_length_file";
         fs::path work = make_work_dir(id);
@@ -15262,6 +15599,8 @@ static std::vector<TestCase> build_cases() {
         require(!archive.buffer.data && archive.buffer.size == 0u &&
                     archive.entry_count == 1u && archive.entries.bit_size() > 507u,
                 id + ": failed finalization changed the archive output or entry state");
+        require(archive_finalize(archive) && archive.buffer.size != 0u,
+                id + ": archive did not finalize after the copy-writer allocation recovered");
     }});
     cases.push_back({"0924_archive_finalize_initial_writer_allocation_failure","Archive finalization preserves its prior output when the initial writer allocation fails",[](const fs::path&){
         const std::string id = "0924_archive_finalize_initial_writer_allocation_failure";
@@ -15293,6 +15632,27 @@ static std::vector<TestCase> build_cases() {
                     std::memcmp(archive.buffer.data, original_output.data(), original_output.size()) == 0,
                 id + ": archive did not finalize back to its original output after the failure");
     }});
+    cases.push_back({"0932_archive_finalize_empty_raw_stream_count_allocation_failure","Archive finalization reports count allocation failure for an empty raw stream",[](const fs::path&){
+        const std::string id = "0932_archive_finalize_empty_raw_stream_count_allocation_failure";
+        ArchiveBuildContext archive;
+        require(archive_init(archive), id + ": archive initialization failed");
+        archive.raw_stream = true;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool finalized = archive_finalize(archive);
+        const unsigned long allocation_count = minify_allocation_count;
+        const unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!finalized && allocation_count == 1ul && failed_allocation_size == 64ul,
+                id + ": initial compact count allocation failure was not propagated");
+        require(archive.entry_count == 0u && archive.raw_stream &&
+                    archive.entries.bit_size() == 0u && !archive.buffer.data &&
+                    archive.buffer.size == 0u,
+                id + ": failed finalization changed the empty raw stream context");
+        require(archive_finalize(archive) && archive.buffer.size != 0u,
+                id + ": empty raw stream did not finalize after allocation recovered");
+    }});
     cases.push_back({"0925_archive_finalize_rejects_empty_context","Archive finalization rejects an empty non-raw context",[](const fs::path&){
         ArchiveBuildContext archive;
         require(archive_init(archive),
@@ -15303,6 +15663,29 @@ static std::vector<TestCase> build_cases() {
                     archive.entries.bit_size() == 0u && !archive.buffer.data &&
                     archive.buffer.size == 0u,
                 "0925: rejected empty context changed archive state");
+    }});
+    cases.push_back({"0931_archive_finalize_output_allocation_failure","Archive finalization propagates output-buffer allocation failure",[](const fs::path&){
+        const std::string id = "0931_archive_finalize_output_allocation_failure";
+        const u8 contents[] = {'x'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "a", contents, sizeof(contents)),
+                id + ": archive setup failed");
+        const u64 original_entry_bits = archive.entries.bit_size();
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool finalized = archive_finalize(archive);
+        const unsigned long allocation_count = minify_allocation_count;
+        const unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!finalized && allocation_count == 2ul && failed_allocation_size == 64ul,
+                id + ": output-buffer allocation failure was not propagated");
+        require(!archive.buffer.data && archive.buffer.size == 0u &&
+                    archive.entry_count == 1u && archive.entries.bit_size() == original_entry_bits,
+                id + ": failed output allocation changed archive state");
+        require(archive_finalize(archive) && archive.buffer.size != 0u,
+                id + ": archive did not finalize after allocation recovered");
     }});
     cases.push_back({"0482_archive_rejects_directory_symlink_swap","Archive extraction rejects a directory replaced by a symlink",[](const fs::path&){
         const std::string id = "0482_archive_rejects_directory_symlink_swap";
@@ -15323,6 +15706,33 @@ static std::vector<TestCase> build_cases() {
         require(archive_init(archive) && archive_add_directory(archive, "race") &&
                     archive_finalize(archive),
                 id + ": archive setup failed");
+        bool failed_post_create_symlink_check_allocation = false;
+        std::ostringstream allocation_attempts;
+        for (unsigned long fail_at = 1ul; fail_at <= 12ul; ++fail_at) {
+            fs::path allocation_output = work / ("allocation_" + std::to_string(fail_at));
+            fs::create_directories(allocation_output);
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = fail_at;
+            bool allocation_extracted = unpack_archive_to_directory(archive.buffer,
+                                                                     allocation_output.c_str());
+            unsigned long failed_size = minify_allocation_failure_size;
+            unsigned long allocation_count = minify_allocation_count;
+            minify_allocation_failure_at = 0ul;
+            bool created_race_directory = fs::is_directory(allocation_output / "race");
+            allocation_attempts << fail_at << ":" << allocation_count << ":"
+                                << failed_size << ":" << created_race_directory << ":"
+                                << allocation_extracted << ";";
+            if (!allocation_extracted && failed_size >=
+                    (allocation_output / "race").string().size() + 1u &&
+                created_race_directory) {
+                failed_post_create_symlink_check_allocation = true;
+                break;
+            }
+        }
+        require(failed_post_create_symlink_check_allocation,
+                id + ": did not fail the post-creation symlink-check buffer (" +
+                    allocation_attempts.str() + ")");
         setenv("MAKOCODE_TEST_SWAP_DIR_PATH", race_dir.c_str(), 1);
         setenv("MAKOCODE_TEST_SWAP_DIR_BACKUP", moved_dir.c_str(), 1);
         setenv("MAKOCODE_TEST_SWAP_DIR_TARGET", outside.c_str(), 1);
@@ -15693,6 +16103,23 @@ static std::vector<TestCase> build_cases() {
                 "0494: archive parser ignored an entry callback failure");
         require(callback_called,
                 "0494: archive parser did not invoke the entry callback");
+        ArchiveBuildContext directory_archive;
+        require(archive_init(directory_archive) &&
+                    archive_add_directory(directory_archive, "callback-directory") &&
+                    archive_finalize(directory_archive),
+                "0494: directory archive setup failed");
+        bool directory_callback_called = false;
+        auto directory_callback = [](u8 entry_type, const char* path, usize path_length,
+                                     const u8*, usize, u64, void* context) -> bool {
+            bool* called = (bool*)context;
+            *called = entry_type == 1u && path_length == sizeof("callback-directory") - 1u &&
+                      std::memcmp(path, "callback-directory", path_length) == 0;
+            return false;
+        };
+        require(!archive_parse(directory_archive.buffer, directory_callback,
+                               &directory_callback_called, (u64*)0) &&
+                    directory_callback_called,
+                "0494: archive parser ignored a directory callback failure");
     }});
     cases.push_back({"0913_archive_entry_count_output","Archive parser reports the encoded entry count",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -16521,18 +16948,66 @@ static std::vector<TestCase> build_cases() {
         const std::string id = "0149_archive_file_write_failure";
         fs::path work = make_work_dir(id);
         fs::path output = work / "output";
+        fs::path diagnostics = work / "decode_write_failure.txt";
         fs::create_directories(output / "blocked.txt");
         const u8 contents[] = {'x'};
         ArchiveBuildContext archive;
         require(archive_init(archive) && archive_add_file(archive, "blocked.txt", contents,
                                                          sizeof(contents)) && archive_finalize(archive),
                 "0149: archive setup failed");
-        require(!unpack_archive_to_directory(archive.buffer, output.c_str()),
+        int saved_stderr = dup(STDERR_FILENO);
+        int diagnostic_fd = open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0149: could not capture archive write diagnostics");
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0149: could not redirect archive write diagnostics");
+        close(diagnostic_fd);
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        int restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0149: could not restore stderr after archive write failure");
+        require(!extracted,
                 "0149: extraction succeeded when the target path was a directory");
+        require(read_file(diagnostics) ==
+                    "decode: failed to write file " + (output / "blocked.txt").string() + "\n",
+                "0149: archive file write failure diagnostic was missing or incorrect");
+        fs::path close_output = work / "close_output";
+        fs::path close_diagnostics = work / "decode_close_failure.txt";
+        fs::create_directories(close_output);
+        saved_stderr = dup(STDERR_FILENO);
+        diagnostic_fd = open(close_diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0149: could not capture close failure diagnostics");
+        makocode_test_quiet_stderr = false;
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0149: could not redirect close failure diagnostics");
+        close(diagnostic_fd);
+        require(::setenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE", "1", 1) == 0,
+                "0149: could not enable output close failure injection");
+        bool close_extracted = unpack_archive_to_directory(archive.buffer, close_output.c_str());
+        bool close_hook_consumed = ::getenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE") == nullptr;
+        ::unsetenv("MAKOCODE_TEST_FAIL_NEXT_CLOSE");
+        restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0149: could not restore stderr after close failure");
+        require(close_hook_consumed,
+                "0149: output close failure injection was not consumed");
+        require(!close_extracted,
+                "0149: extraction succeeded after output close failure");
+        require(read_file(close_diagnostics) ==
+                    "decode: failed to write file " + (close_output / "blocked.txt").string() + "\n",
+                "0149: archive output close failure diagnostic was missing or incorrect");
     }});
     cases.push_back({"0150_archive_parent_symlink_race","Archive extraction rejects a parent directory replaced by a symlink",[](const fs::path&){
         const std::string id = "0150_archive_parent_symlink_race";
         fs::path work = make_work_dir(id), output = work / "output", outside = work / "outside";
+        fs::path diagnostics = work / "decode_symlink_refusal.txt";
         fs::create_directories(output);
         fs::create_directories(outside);
         fs::path race_dir = output / "race", moved_dir = work / "original_race";
@@ -16554,16 +17029,33 @@ static std::vector<TestCase> build_cases() {
         setenv("MAKOCODE_TEST_SWAP_DIR_PATH", race_dir.c_str(), 1);
         setenv("MAKOCODE_TEST_SWAP_DIR_BACKUP", moved_dir.c_str(), 1);
         setenv("MAKOCODE_TEST_SWAP_DIR_TARGET", outside.c_str(), 1);
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0150: could not capture archive symlink diagnostics");
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0150: could not redirect archive symlink diagnostics");
+        ::close(diagnostic_fd);
         bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        int restore_stderr_status = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
         if (had_swap_path) setenv("MAKOCODE_TEST_SWAP_DIR_PATH", saved_swap_path.c_str(), 1);
         else unsetenv("MAKOCODE_TEST_SWAP_DIR_PATH");
         if (had_swap_backup) setenv("MAKOCODE_TEST_SWAP_DIR_BACKUP", saved_swap_backup.c_str(), 1);
         else unsetenv("MAKOCODE_TEST_SWAP_DIR_BACKUP");
         if (had_swap_target) setenv("MAKOCODE_TEST_SWAP_DIR_TARGET", saved_swap_target.c_str(), 1);
         else unsetenv("MAKOCODE_TEST_SWAP_DIR_TARGET");
+        require(restore_stderr_status >= 0,
+                "0150: could not restore stderr after archive symlink refusal");
         require(fs::is_symlink(race_dir) && fs::is_directory(moved_dir),
                 "0150: parent directory was not replaced by the test symlink hook");
         require(!extracted, "0150: extraction accepted a parent replaced by a symlink");
+        require(read_file(diagnostics) ==
+                    "decode: refusing an archive output path with symlink components\n",
+                "0150: archive symlink refusal diagnostic was missing or incorrect");
         require(!fs::exists(outside / "payload.txt"),
                 "0150: extraction wrote through the replaced parent symlink");
     }});
@@ -16571,6 +17063,7 @@ static std::vector<TestCase> build_cases() {
         const std::string id = "0151_archive_parent_creation_failure";
         fs::path work = make_work_dir(id);
         fs::path output = work / "output";
+        fs::path diagnostics = work / "decode_parent_failure.txt";
         fs::create_directories(output);
         write_file(output / "blocked", "not a directory");
         const u8 contents[] = {'x'};
@@ -16579,8 +17072,27 @@ static std::vector<TestCase> build_cases() {
                     archive_add_file(archive, "blocked/payload.txt", contents, sizeof(contents)) &&
                     archive_finalize(archive),
                 "0151: archive setup failed");
-        require(!unpack_archive_to_directory(archive.buffer, output.c_str()),
+        int saved_stderr = dup(STDERR_FILENO);
+        int diagnostic_fd = open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0151: could not capture archive parent failure diagnostic");
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0151: could not redirect archive parent failure diagnostic");
+        close(diagnostic_fd);
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        int restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0151: could not restore stderr after archive parent failure");
+        require(!extracted,
                 "0151: extraction continued after parent directory creation failed");
+        require(read_file(diagnostics) ==
+                    "decode: failed to prepare directories for " +
+                        (output / "blocked" / "payload.txt").string() + "\n",
+                "0151: parent directory creation diagnostic was missing or incorrect");
         require(read_file(output / "blocked") == "not a directory",
                 "0151: extraction changed the blocking file");
     }});
@@ -16588,14 +17100,33 @@ static std::vector<TestCase> build_cases() {
         const std::string id = "0152_archive_directory_creation_failure";
         fs::path work = make_work_dir(id);
         fs::path output = work / "output";
+        fs::path diagnostics = work / "decode_directory_failure.txt";
         fs::create_directories(output);
         write_file(output / "blocked", "not a directory");
         ArchiveBuildContext archive;
         require(archive_init(archive) && archive_add_directory(archive, "blocked") &&
                     archive_finalize(archive),
                 "0152: archive setup failed");
-        require(!unpack_archive_to_directory(archive.buffer, output.c_str()),
+        int saved_stderr = dup(STDERR_FILENO);
+        int diagnostic_fd = open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0152: could not capture directory creation diagnostic");
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0152: could not redirect directory creation diagnostic");
+        close(diagnostic_fd);
+        bool extracted = unpack_archive_to_directory(archive.buffer, output.c_str());
+        int restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0152: could not restore stderr after directory creation failure");
+        require(!extracted,
                 "0152: extraction continued after directory creation failed");
+        require(read_file(diagnostics) ==
+                    "decode: failed to create directory " + (output / "blocked").string() + "\n",
+                "0152: directory creation diagnostic was missing or incorrect");
         require(read_file(output / "blocked") == "not a directory",
                 "0152: extraction changed the blocking file");
     }});
@@ -16617,6 +17148,35 @@ static std::vector<TestCase> build_cases() {
         require(read_file(output / "payload.bin") ==
                     std::string(reinterpret_cast<const char*>(contents), sizeof(contents)),
                 "0153: raw archive payload changed during extraction");
+    }});
+    cases.push_back({"0636_archive_raw_stream_accepts_null_output_dir","Raw archive extraction accepts a null output directory",[](const fs::path&){
+        const std::string id = "0636_archive_raw_stream_accepts_null_output_dir";
+        fs::path work = make_work_dir(id);
+        const u8 contents[] = {'n', 'u', 'l', 'l'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                id + ": raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), id + ": raw archive finalization failed");
+
+        pid_t child = fork();
+        require(child >= 0, id + ": could not fork isolated extraction process");
+        if (child == 0) {
+            if (chdir(work.c_str()) != 0) std::exit(2);
+            std::exit(unpack_archive_to_directory(archive.buffer, 0) ? 0 : 1);
+        }
+        int child_status = 0;
+        pid_t waited = 0;
+        do {
+            waited = waitpid(child, &child_status, 0);
+        } while (waited < 0 && errno == EINTR);
+        require(waited == child && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0,
+                id + ": child extraction with a null output directory failed");
+        require(read_file(work / "payload.bin") ==
+                    std::string(reinterpret_cast<const char*>(contents), sizeof(contents)),
+                id + ": child extraction changed raw payload bytes");
     }});
     cases.push_back({"0192_archive_raw_stream_symlink_output","Anonymous archive payload rejects a symlinked output root",[](const fs::path&){
         const std::string id = "0192_archive_raw_stream_symlink_output";
@@ -16866,6 +17426,11 @@ static std::vector<TestCase> build_cases() {
         bool created = ensure_parent_directories((work / "blocked" / "payload.bin").c_str());
         require(!created,
                 "0620: parent preparation hid a directory creation failure");
+        fs::path nested_file = work / "created" / "parents" / "payload.bin";
+        require(ensure_parent_directories(nested_file.c_str()),
+                "0620: parent preparation rejected a valid nested path");
+        require(fs::is_directory(nested_file.parent_path()),
+                "0620: parent preparation did not create all parent directories");
     }});
     cases.push_back({"0160_directory_creation_race","Directory tree accepts a directory created during mkdir",[](const fs::path&){
         const std::string id = "0160_directory_creation_race";
@@ -16882,6 +17447,28 @@ static std::vector<TestCase> build_cases() {
                 "0160: directory tree rejected a concurrently created directory");
         require(fs::is_directory(raced_directory),
                 "0160: simulated concurrent directory was not created");
+    }});
+    cases.push_back({"0637_directory_tree_rejects_disappeared_create_race","Directory tree rejects a directory removed before the post-create stat",[](const fs::path&){
+        const std::string id = "0637_directory_tree_rejects_disappeared_create_race";
+        fs::path work = make_work_dir(id);
+        fs::path raced_directory = work / "vanished_during_create";
+        const char* prior_race_path = ::getenv("MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH");
+        bool had_race_path = prior_race_path != 0;
+        std::string saved_race_path = had_race_path ? prior_race_path : "";
+        require(::setenv("MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH",
+                         raced_directory.c_str(), 1) == 0,
+                "0637: could not configure the disappearing-directory race");
+        bool created = ensure_directory_tree(raced_directory.c_str());
+        if (had_race_path) {
+            ::setenv("MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH",
+                     saved_race_path.c_str(), 1);
+        } else {
+            ::unsetenv("MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH");
+        }
+        require(!created,
+                "0637: directory tree accepted a path removed before the post-create stat");
+        require(!fs::exists(raced_directory),
+                "0637: simulated disappearing directory still exists");
     }});
     cases.push_back({"0195_directory_tree_path_component_too_long","Directory tree rejects an uncreatable path component",[](const fs::path&){
         const std::string id = "0195_directory_tree_path_component_too_long";
@@ -17081,6 +17668,27 @@ static std::vector<TestCase> build_cases() {
         require(!parsed,
                 "0164: archive parser accepted a path above the usize limit");
     }});
+    cases.push_back({"0892_archive_raw_stream_rejects_nonzero_padding","Raw archive parsing rejects nonzero trailing padding bits",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bits((u8)'o', 8u) &&
+                    archive_bits.write_bits((u8)'k', 8u) &&
+                    (archive_bits.bit_size() & 7u) == 1u,
+                "0892: raw archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0892: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        require(archive_parse(archive, (ArchiveEntryCallback)0,
+                              (void*)0, (u64*)0, false),
+                "0892: zero-padded raw archive was rejected");
+        archive.data[archive.size - 1u] |= 2u;
+        require(!archive_parse(archive, (ArchiveEntryCallback)0,
+                               (void*)0, (u64*)0, false),
+                "0892: raw archive with nonzero trailing padding was accepted");
+    }});
     cases.push_back({"0165_archive_partial_raw_stream","Partial raw streams expose complete bytes despite a truncated final byte",[](const fs::path&){
         const u8 contents[] = {0u, 'r', 'a', 0xFFu};
         makocode::BitWriter archive_bits;
@@ -17159,6 +17767,25 @@ static std::vector<TestCase> build_cases() {
         archive_parse_usize_max_override = previous_limit;
         require(!parsed,
                 "0166: raw archive accepted a stream size above the usize limit");
+    }});
+    cases.push_back({"0922_archive_raw_stream_usize_limit_boundary","Raw archive accepts a stream size equal to the simulated usize limit",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'x', 8u),
+                "0922: raw archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0922: archive buffer allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        u64 previous_limit = archive_parse_usize_max_override;
+        archive_parse_usize_max_override = 1u;
+        bool parsed = archive_parse(archive, (ArchiveEntryCallback)0,
+                                    (void*)0, (u64*)0, true);
+        archive_parse_usize_max_override = previous_limit;
+        require(parsed,
+                "0922: raw archive rejected a stream size equal to the simulated usize limit");
     }});
     cases.push_back({"0891_archive_raw_truncated_stream_size","Raw archive rejects a truncated compact stream-size header",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -17261,6 +17888,12 @@ static std::vector<TestCase> build_cases() {
         const std::string path = ".a";
         require(is_safe_archive_path(path.data(), path.size()),
                 "0930: archive path rejected a safe two-character segment");
+        const std::string plain_path = "ab";
+        require(is_safe_archive_path(plain_path.data(), plain_path.size()),
+                "0930: archive path rejected a two-character segment without a leading dot");
+        const std::string trailing_dot_path = "a.";
+        require(is_safe_archive_path(trailing_dot_path.data(), trailing_dot_path.size()),
+                "0930: archive path rejected a safe two-character segment ending in a dot");
     }});
     cases.push_back({"0940_archive_path_accepts_repeated_separators","Archive paths accept repeated separators between safe segments",[](const fs::path&){
         const std::string path = "dir//file.txt";
@@ -17296,15 +17929,35 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0170_archive_rejects_fifo_input","Archive collection rejects unsupported FIFO entries",[](const fs::path&){
         const std::string id = "0170_archive_rejects_fifo_input";
-        fs::path input = make_work_dir(id) / "input";
+        fs::path work = make_work_dir(id);
+        fs::path input = work / "input";
         fs::create_directories(input);
         fs::path fifo = input / "stream.pipe";
         require(::mkfifo(fifo.c_str(), 0600) == 0,
                 "0170: could not create FIFO input");
         ArchiveBuildContext archive;
         require(archive_init(archive), "0170: archive initialization failed");
-        require(!archive_collect_directory(input.c_str(), "input", archive),
+        fs::path diagnostics = work / "encode_unsupported_entry.txt";
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0170: could not capture unsupported-entry diagnostic");
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0170: could not redirect unsupported-entry diagnostic");
+        ::close(diagnostic_fd);
+        bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int restore_stderr_status = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0170: could not restore stderr after unsupported-entry diagnostic");
+        require(!collected,
                 "0170: archive collection accepted a FIFO input");
+        require(read_file(diagnostics) ==
+                    "encode: unsupported entry type for input/stream.pipe\n",
+                "0170: unsupported-entry diagnostic was missing or incorrect");
     }});
     cases.push_back({"0171_archive_collection_entry_count_overflow","Archive collection propagates entry-count overflow",[](const fs::path&){
         const std::string id = "0171_archive_collection_entry_count_overflow";
@@ -17323,17 +17976,35 @@ static std::vector<TestCase> build_cases() {
         fs::create_directories(input);
         fs::path unreadable = input / "unreadable.bin";
         write_file(unreadable, "cannot read this payload");
+        fs::path diagnostics = make_work_dir(id) / "diagnostics.txt";
         const char* prior_failed_path = ::getenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
         bool had_failed_path = prior_failed_path != 0;
         std::string saved_failed_path = had_failed_path ? prior_failed_path : "";
         ArchiveBuildContext archive;
         require(archive_init(archive), "0172: archive initialization failed");
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0172: could not capture failed-read diagnostic");
         setenv("MAKOCODE_TEST_FAIL_OPEN_FILE", unreadable.c_str(), 1);
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0172: could not redirect failed-read diagnostic");
+        ::close(diagnostic_fd);
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int restore_stderr_status = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
         if (had_failed_path) setenv("MAKOCODE_TEST_FAIL_OPEN_FILE", saved_failed_path.c_str(), 1);
         else unsetenv("MAKOCODE_TEST_FAIL_OPEN_FILE");
+        require(restore_stderr_status >= 0,
+                "0172: could not restore stderr after failed-read diagnostic");
         require(!collected,
                 "0172: archive collection accepted a regular file that could not be opened");
+        require(read_file(diagnostics) ==
+                    "encode: failed to read " + unreadable.string() + "\n",
+                "0172: failed-read diagnostic was missing or incorrect");
     }});
     cases.push_back({"0999_archive_collect_file_add_failure","Archive collection propagates file-add failures",[](const fs::path&){
         const std::string id = "0999_archive_collect_file_add_failure";
@@ -17344,7 +18015,17 @@ static std::vector<TestCase> build_cases() {
         require(archive_init(archive), "0999: archive initialization failed");
         makocode_test_archive_add_file_calls = 0u;
         makocode_test_archive_add_file_fail_at = 1u;
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int descriptors_after = count_open_descriptors();
         unsigned int add_file_calls = makocode_test_archive_add_file_calls;
         makocode_test_archive_add_file_fail_at = 0u;
         require(add_file_calls == 1u,
@@ -17353,19 +18034,57 @@ static std::vector<TestCase> build_cases() {
                 "0999: archive collection succeeded after adding a regular file failed");
         require(archive.entry_count == 1u,
                 "0999: failed file addition changed the registered entry count");
+        require(descriptors_after == descriptors_before,
+                "0999: failed file addition leaked the directory descriptor");
     }});
     cases.push_back({"0173_archive_collect_nested_failure","Archive collection propagates nested-directory failures",[](const fs::path&){
         const std::string id = "0173_archive_collect_nested_failure";
         fs::path input = make_work_dir(id) / "input";
-        fs::path nested = input / "nested";
-        fs::create_directories(nested);
-        fs::path fifo = nested / "stream.pipe";
+        fs::path first_nested = input / "first_nested";
+        fs::path second_nested = input / "second_nested";
+        fs::create_directories(first_nested);
+        fs::create_directories(second_nested);
+        MakoPlatformDirectory* order_directory = makocode_platform_open_directory(input.c_str());
+        require(order_directory != 0,
+                "0173: could not inspect nested directory traversal order");
+        fs::path first_child;
+        fs::path second_child;
+        MakoPlatformDirectoryEntry order_entry;
+        int order_read_result = 0;
+        while ((order_read_result = makocode_platform_read_directory(order_directory,
+                                                                       &order_entry)) > 0) {
+            const char* name = order_entry.name;
+            if (name[0] == '.' &&
+                (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
+                continue;
+            }
+            if (first_child.empty()) first_child = input / name;
+            else if (second_child.empty()) second_child = input / name;
+        }
+        makocode_platform_close_directory(order_directory);
+        require(order_read_result == 0 && !first_child.empty() && !second_child.empty(),
+                "0173: could not determine nested directory traversal order");
+        write_file(first_child / "payload.bin", "nested payload before failure");
+        fs::path fifo = second_child / "stream.pipe";
         require(::mkfifo(fifo.c_str(), 0600) == 0,
                 "0173: could not create nested FIFO input");
         ArchiveBuildContext archive;
         require(archive_init(archive), "0173: archive initialization failed");
         require(!archive_collect_directory(input.c_str(), "input", archive),
                 "0173: parent collection accepted a failed nested scan");
+        std::set<std::string> collected_paths;
+        for (usize cursor = 0u; cursor < archive.path_registry.size;) {
+            const char* path = reinterpret_cast<const char*>(archive.path_registry.data + cursor);
+            collected_paths.insert(path);
+            cursor += std::strlen(path) + 1u;
+        }
+        std::string first_relative = "input/" + first_child.filename().string();
+        std::string second_relative = "input/" + second_child.filename().string();
+        require(archive.entry_count == 4u &&
+                    collected_paths.count(first_relative) == 1u &&
+                    collected_paths.count(first_relative + "/payload.bin") == 1u &&
+                    collected_paths.count(second_relative) == 1u,
+                "0173: successful nested entry was lost before the later FIFO failure");
     }});
     cases.push_back({"0174_archive_collection_stat_failure","Archive collection rejects a dangling symlink entry",[](const fs::path&){
         const std::string id = "0174_archive_collection_stat_failure";
@@ -17375,8 +18094,26 @@ static std::vector<TestCase> build_cases() {
         fs::create_symlink("missing-target", dangling);
         ArchiveBuildContext archive;
         require(archive_init(archive), "0174: archive initialization failed");
-        require(!archive_collect_directory(input.c_str(), "input", archive),
+        fs::path diagnostics = input.parent_path() / "collection.stderr";
+        int saved_stderr = ::dup(STDERR_FILENO);
+        int diagnostic_fd = ::open(diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0174: could not capture archive collection diagnostics");
+        require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0174: could not redirect archive collection diagnostics");
+        ::close(diagnostic_fd);
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        makocode_test_quiet_stderr = was_quiet;
+        int restore_status = ::dup2(saved_stderr, STDERR_FILENO);
+        ::close(saved_stderr);
+        require(restore_status >= 0, "0174: could not restore stderr");
+        require(!collected,
                 "0174: archive collection accepted a dangling symlink");
+        require(read_file(diagnostics) ==
+                    "encode: unable to stat " + dangling.string() + "\n",
+                "0174: archive collection did not report the dangling symlink path");
     }});
     cases.push_back({"0175_archive_collect_join_rel_alloc_failure","Archive collection propagates relative-path allocation failure",[](const fs::path&){
         const std::string id = "0175_archive_collect_join_rel_alloc_failure";
@@ -17594,6 +18331,20 @@ static std::vector<TestCase> build_cases() {
                     expected,
                 "0185: current directory normalized to the wrong basename");
     }});
+    cases.push_back({"0638_normalize_store_path_long_fallback_basename","Store path normalization grows output for a long fallback basename",[](const fs::path& root){
+        const std::string basename(64u, 'n');
+        const fs::path long_directory = root / basename;
+        fs::create_directories(long_directory);
+        const fs::path original_directory = fs::current_path();
+        fs::current_path(long_directory);
+        makocode::ByteBuffer output;
+        const bool normalized = normalize_store_path(".", output);
+        const bool matches = output.size == basename.size() &&
+            std::memcmp(output.data, basename.data(), basename.size()) == 0;
+        fs::current_path(original_directory);
+        require(normalized && matches,
+                "0638: long current-directory basename did not normalize");
+    }});
     cases.push_back({"0634_normalize_store_path_fallback_output_allocation_failure","Store path normalization reports fallback basename allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
         minify_allocation_count = 0ul;
@@ -17626,6 +18377,22 @@ static std::vector<TestCase> build_cases() {
                     "root/file",
                 "0188: parent component was not removed");
     }});
+    cases.push_back({"0639_normalize_store_path_leading_parent_component","Store path normalization clamps a leading parent component",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(normalize_store_path("../file", output),
+                "0639: leading parent component prevented normalization");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "file",
+                "0639: leading parent component was not discarded");
+    }});
+    cases.push_back({"0640_normalize_store_path_preserves_two_character_dot_names","Store path normalization keeps names that only resemble parent components",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(normalize_store_path("folder/.x/x./file", output),
+                "0640: path with dot-like names failed to normalize");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "folder/.x/x./file",
+                "0640: dot-like names were treated as parent components");
+    }});
     cases.push_back({"0189_normalize_store_path_dot_component","Store path normalization removes dot components",[](const fs::path&){
         makocode::ByteBuffer output;
         require(normalize_store_path("folder/./file", output),
@@ -17644,6 +18411,10 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0191_normalize_store_path_scratch_allocation_failure","Store path normalization reports scratch allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
+        require(output.ensure(4u),
+                "0191: could not prepare prior output state");
+        std::memcpy(output.data, "prior", 4u);
+        output.size = 4u;
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
         minify_allocation_failure_at = 1ul;
@@ -17654,6 +18425,8 @@ static std::vector<TestCase> build_cases() {
                 "0191: selected scratch allocation did not fail");
         require(!normalized,
                 "0191: path normalization succeeded after scratch allocation failed");
+        require(!output.data && output.size == 0u && output.capacity == 0u,
+                "0191: failed normalization retained the previous output buffer");
     }});
     cases.push_back({"0194_archive_add_file_duplicate_path","Archive files reject duplicate paths without changing entry count",[](const fs::path&){
         const u8 contents[] = {'x'};
@@ -17825,6 +18598,10 @@ static std::vector<TestCase> build_cases() {
         write_file(source, std::string(8192u, 'r'));
         read_entire_file_usize_max_override = 8191u;
         makocode::ByteBuffer contents;
+        require(contents.ensure(5u),
+                "0202: could not prepare prior buffer contents");
+        std::memcpy(contents.data, "stale", 5u);
+        contents.size = 5u;
         bool read = read_entire_file(source.c_str(), contents);
         read_entire_file_usize_max_override = USIZE_MAX_VALUE;
         require(!read,
@@ -22365,10 +23142,13 @@ int main(int argc, char** argv) {
                        test.id == "0200_archive_append_bytes_allocation_failure" ||
                        test.id == "0923_archive_finalize_copy_writer_allocation_failure" ||
                        test.id == "0924_archive_finalize_initial_writer_allocation_failure" ||
+                       test.id == "0932_archive_finalize_empty_raw_stream_count_allocation_failure" ||
+                       test.id == "0931_archive_finalize_output_allocation_failure" ||
                        test.id == "0172_archive_collection_read_failure" ||
                        test.id == "0180_join_rel_path_allocation_failure" ||
                        test.id == "0183_normalize_store_path_output_allocation_failure" ||
                        test.id == "0634_normalize_store_path_fallback_output_allocation_failure" ||
+                       test.id == "0638_normalize_store_path_long_fallback_basename" ||
                        test.id == "0191_normalize_store_path_scratch_allocation_failure" ||
                        test.id == "0229_render_rejects_header_allocation_failure" ||
                        test.id == "0231_render_rejects_reservation_mask_allocation_failure" ||
@@ -22442,12 +23222,14 @@ int main(int argc, char** argv) {
                        test.id == "0388_page_rotation_rejects_grayscale_allocation_failure" ||
                        test.id == "0396_palette_header_recovery_allocation_failure" ||
                        test.id == "0483_archive_join_failure_avoids_symlink_diagnostic" ||
+                       test.id == "0482_archive_rejects_directory_symlink_swap" ||
                        test.id == "0485_archive_symlink_buffer_allocation_failure" ||
                        test.id == "0487_join_output_path_accounts_for_base_length" ||
                        test.id == "0491_parent_path_recognizes_backslash_separator" ||
                        test.id == "0495_archive_file_buffer_allocation_failure" ||
                        test.id == "0498_archive_path_buffer_allocation_failure" ||
                        test.id == "0890_archive_raw_stream_allocation_failure" ||
+                       test.id == "0170_archive_rejects_fifo_input" ||
                        test.id == "0422_border_dirt_handles_temporary_allocation_failures" ||
                        test.id == "0450_lzma_decoder_marks_dictionary_size_at_output_boundary" ||
                        test.id == "0300_decode_page_dimension_overrides" ||
@@ -22463,7 +23245,8 @@ int main(int argc, char** argv) {
                        test.id == "0448_ppm_loader_reports_file_read_failure" ||
                        test.id == "0449_ppm_loader_rejects_empty_file" ||
                        test.id == "0450_ppm_loader_grows_file_buffer" ||
-                       test.id == "0451_ppm_loader_closes_file_on_initial_allocation_failure") {
+                       test.id == "0451_ppm_loader_closes_file_on_initial_allocation_failure" ||
+                       test.id == "0641_footer_over_barcode_paints_payload_text") {
                 isolated_cases.push_back(&test);
             } else {
                 parallel_cases.push_back(test);
