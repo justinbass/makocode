@@ -23917,9 +23917,7 @@ static bool archive_register_path(ArchiveBuildContext& ctx,
                                   const char* path,
                                   usize length,
                                   bool* duplicate_out) {
-    if (duplicate_out) {
-        *duplicate_out = false;
-    }
+    *duplicate_out = false;
     usize cursor = 0u;
     while (cursor < ctx.path_registry.size) {
         const char* existing = (const char*)(ctx.path_registry.data + cursor);
@@ -23933,9 +23931,7 @@ static bool archive_register_path(ArchiveBuildContext& ctx,
                 }
             }
             if (same) {
-                if (duplicate_out) {
-                    *duplicate_out = true;
-                }
+                *duplicate_out = true;
                 return false;
             }
         }
@@ -23953,10 +23949,18 @@ static bool archive_register_path(ArchiveBuildContext& ctx,
     return true;
 }
 
+#ifdef MAKOCODE_TEST_BUILD
+static thread_local usize archive_add_directory_path_max_override = (usize)0xFFFFFFFFu;
+#endif
+
 static bool archive_add_directory(ArchiveBuildContext& ctx,
                                   const char* rel_path) {
     usize path_len = ascii_length(rel_path);
-    if (path_len == 0u || path_len > 0xFFFFFFFFu) {
+    usize max_path_len = (usize)0xFFFFFFFFu;
+#ifdef MAKOCODE_TEST_BUILD
+    max_path_len = archive_add_directory_path_max_override;
+#endif
+    if (path_len == 0u || path_len > max_path_len) {
         return false;
     }
     bool duplicate = false;
@@ -24023,8 +24027,8 @@ bool archive_finalize(ArchiveBuildContext& ctx) {
     }
     usize archive_bytes = archive.byte_size();
     ctx.buffer.release();
-    if (archive_bytes && !ctx.buffer.ensure(archive_bytes)) return false;
-    if (archive_bytes) memcpy(ctx.buffer.data, archive.data(), archive_bytes);
+    if (!ctx.buffer.ensure(archive_bytes)) return false;
+    memcpy(ctx.buffer.data, archive.data(), archive_bytes);
     ctx.buffer.size = archive_bytes;
     return true;
 }
@@ -24164,13 +24168,13 @@ bool join_rel_path(const char* base,
     if (name_len == 0u) {
         return false;
     }
-    usize base_len = base ? ascii_length(base) : 0u;
+    usize base_len = ascii_length(base);
     bool include_base = (base_len > 0u);
     usize total = name_len;
     if (include_base) {
         total += base_len;
         char last = base[base_len - 1u];
-        if (last != '/' && last != '\\') {
+        if (last != '/') {
             ++total;
         }
     }

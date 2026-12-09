@@ -14569,6 +14569,20 @@ static std::vector<TestCase> build_cases() {
         require(requested_ratio == 5.0 && parity == 214u,
                 "0607: ECC fill did not evaluate the only feasible upper-bound candidate");
     }});
+    cases.push_back({"0623_ecc_fill_recovery_uses_last_bounded_attempt","ECC fill recovery evaluates its 32nd doubling before binary search",[](const fs::path&){
+        ImageMappingConfig mapping;
+        PageFooterConfig footer;
+        double ratio = -1.0, requested_ratio = -1.0;
+        u16 block_data = 0u, parity = 0u;
+        u64 frame_bits = 0u, bits_needed = 0u, page_count = 0u;
+        require(find_best_ecc_fill(256u, 5.0 / 4294967296.0, 5.0, mapping, footer,
+                                   0u, 80u, true, false, 0.0, 0.0, 105u, false,
+                                   ratio, requested_ratio, block_data, parity,
+                                   frame_bits, bits_needed, page_count, 0u, 1u),
+                "0623: ECC fill failed to evaluate a feasible candidate on the final recovery attempt");
+        require(requested_ratio == 5.0 && parity == 214u,
+                "0623: ECC fill did not retain the final recovery candidate");
+    }});
     cases.push_back({"0464_ecc_fill_rejects_fixed_page_overflow","ECC fill candidate rejects a frame that cannot fit fixed dimensions",[](const fs::path&){
         ImageMappingConfig mapping;
         PageFooterConfig footer;
@@ -15046,14 +15060,14 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0490_footer_preserves_unmatched_token_text","Footer text preserves partial tokens and unrelated backslashes",[](const fs::path&){
         PageFooterConfig footer;
-        const char text[] = "A\\x B\\%page C%pag D%pXge E%totalpage F\\";
+        const char text[] = "A\\x B\\%page C%pag D%pXge E%paXge F%paXe G%pagX H%Xage I%totalpage J%totalpageX K%totalpagXs L%totalpaXes M%totalpXges N%totalXages O%totXlpages P%toXalpages Q%totaXpages R%tXtalpages S%Xotalpages T\\";
         footer.text = text;
         footer.text_length = sizeof(text) - 1u;
         makocode::ByteBuffer rendered;
         require(footer_build_page_text(footer, 1u, 2u, rendered),
                 "0490: footer text could not be rendered");
         require(std::string((const char*)rendered.data, rendered.size) ==
-                    "A\\x B%page C%pag D%pXge E%totalpage F\\",
+                    "A\\x B%page C%pag D%pXge E%paXge F%paXe G%pagX H%Xage I%totalpage J%totalpageX K%totalpagXs L%totalpaXes M%totalpXges N%totalXages O%totXlpages P%toXalpages Q%totaXpages R%tXtalpages S%Xotalpages T\\",
                 "0490: non-token text or backslashes were changed");
     }});
     cases.push_back({"0491_unselected_footer_page_is_empty","Unselected footer pages render no text",[](const fs::path&){
@@ -15165,6 +15179,130 @@ static std::vector<TestCase> build_cases() {
         require(read_file(output / "nested" / "file.bin") ==
                     std::string((const char*)contents, sizeof(contents)),
                 id + ": extracted file bytes did not match the archive entry");
+    }});
+    cases.push_back({"0627_archive_parses_and_extracts_zero_length_file","Archive parsing and extraction preserve a zero-length regular file",[](const fs::path&){
+        const std::string id = "0627_archive_parses_and_extracts_zero_length_file";
+        fs::path work = make_work_dir(id);
+        fs::path output = work / "output";
+        fs::create_directories(output);
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "empty.bin", (const u8*)0, 0u) &&
+                    archive_finalize(archive),
+                id + ": zero-length archive setup failed");
+        struct EmptyFileVisit {
+            unsigned int calls;
+            bool valid_entry;
+        } visit = {0u, false};
+        auto callback = [](u8 type, const char* path, usize path_length,
+                           const u8*, usize file_size, u64, void* context) -> bool {
+            EmptyFileVisit* state = (EmptyFileVisit*)context;
+            ++state->calls;
+            state->valid_entry = type == 0u && path_length == sizeof("empty.bin") - 1u &&
+                                 std::memcmp(path, "empty.bin", path_length) == 0 &&
+                                 file_size == 0u;
+            return true;
+        };
+        require(archive_parse(archive.buffer, callback, &visit, (u64*)0) &&
+                    visit.calls == 1u && visit.valid_entry,
+                id + ": parser did not report the zero-length file entry");
+        require(unpack_archive_to_directory(archive.buffer, output.c_str()),
+                id + ": extraction failed for the zero-length file entry");
+        fs::path extracted = output / "empty.bin";
+        require(fs::is_regular_file(extracted) && fs::file_size(extracted) == 0u,
+                id + ": extraction did not create an empty regular file");
+    }});
+    cases.push_back({"0922_archive_finalize_aligned_byte_size","Archive finalization preserves an exactly byte-aligned archive size",[](const fs::path&){
+        const std::string id = "0922_archive_finalize_aligned_byte_size";
+        const u8 contents[] = {'x'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "a", contents, sizeof(contents)) &&
+                    archive_finalize(archive),
+                id + ": aligned archive setup failed");
+        require(archive.buffer.size == 4u,
+                id + ": 32-bit archive was not finalized to exactly four bytes");
+        struct AlignedArchiveVisit {
+            unsigned int calls;
+            bool valid_entry;
+        } visit = {0u, false};
+        auto callback = [](u8 type, const char* path, usize path_length,
+                           const u8* data, usize file_size, u64, void* context) -> bool {
+            AlignedArchiveVisit* state = (AlignedArchiveVisit*)context;
+            ++state->calls;
+            state->valid_entry = type == 0u && path_length == 1u && path[0] == 'a' &&
+                                 data && file_size == 1u && data[0] == 'x';
+            return true;
+        };
+        require(archive_parse(archive.buffer, callback, &visit, (u64*)0) &&
+                    visit.calls == 1u && visit.valid_entry,
+                id + ": aligned archive payload did not round trip through the parser");
+    }});
+    cases.push_back({"0923_archive_finalize_copy_writer_allocation_failure","Archive finalization reports allocation failure while copying entry bits",[](const fs::path&){
+        const std::string id = "0923_archive_finalize_copy_writer_allocation_failure";
+        u8 contents[80];
+        std::memset(contents, 0xA5, sizeof(contents));
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "payload.bin", contents, sizeof(contents)),
+                id + ": archive setup failed");
+        require(archive.entries.bit_size() > 507u,
+                id + ": entry data does not require the copy writer to grow past 64 bytes");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool finalized = archive_finalize(archive);
+        unsigned long allocation_count = minify_allocation_count;
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(allocation_count >= 2ul && failed_allocation_size == 128ul,
+                id + ": allocation failure did not occur on the copy writer growth");
+        require(!finalized,
+                id + ": archive finalization succeeded after copy writer allocation failed");
+        require(!archive.buffer.data && archive.buffer.size == 0u &&
+                    archive.entry_count == 1u && archive.entries.bit_size() > 507u,
+                id + ": failed finalization changed the archive output or entry state");
+    }});
+    cases.push_back({"0924_archive_finalize_initial_writer_allocation_failure","Archive finalization preserves its prior output when the initial writer allocation fails",[](const fs::path&){
+        const std::string id = "0924_archive_finalize_initial_writer_allocation_failure";
+        const u8 contents[] = {'x'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "a", contents, sizeof(contents)) &&
+                    archive_finalize(archive),
+                id + ": archive setup failed");
+        const std::vector<u8> original_output(archive.buffer.data,
+                                              archive.buffer.data + archive.buffer.size);
+        u8* original_output_data = archive.buffer.data;
+        u64 original_entry_bits = archive.entries.bit_size();
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool finalized = archive_finalize(archive);
+        unsigned long allocation_count = minify_allocation_count;
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!finalized && allocation_count == 1ul && failed_allocation_size == 64ul,
+                id + ": allocation failure did not hit the initial compact-count writer allocation");
+        require(archive.buffer.data == original_output_data &&
+                    archive.buffer.size == original_output.size() &&
+                    std::memcmp(archive.buffer.data, original_output.data(), original_output.size()) == 0 &&
+                    archive.entry_count == 1u && archive.entries.bit_size() == original_entry_bits,
+                id + ": failed finalization changed the prior output or entry state");
+        require(archive_finalize(archive) && archive.buffer.size == original_output.size() &&
+                    std::memcmp(archive.buffer.data, original_output.data(), original_output.size()) == 0,
+                id + ": archive did not finalize back to its original output after the failure");
+    }});
+    cases.push_back({"0925_archive_finalize_rejects_empty_context","Archive finalization rejects an empty non-raw context",[](const fs::path&){
+        ArchiveBuildContext archive;
+        require(archive_init(archive),
+                "0925: empty archive initialization failed");
+        require(!archive_finalize(archive),
+                "0925: empty non-raw archive context was finalized");
+        require(archive.entry_count == 0u && !archive.raw_stream &&
+                    archive.entries.bit_size() == 0u && !archive.buffer.data &&
+                    archive.buffer.size == 0u,
+                "0925: rejected empty context changed archive state");
     }});
     cases.push_back({"0482_archive_rejects_directory_symlink_swap","Archive extraction rejects a directory replaced by a symlink",[](const fs::path&){
         const std::string id = "0482_archive_rejects_directory_symlink_swap";
@@ -15317,6 +15455,13 @@ static std::vector<TestCase> build_cases() {
         require(std::string((const char*)output.data, output.size) == "page.ppm",
                 "0488: current-directory base was included in the output path");
     }});
+    cases.push_back({"0625_join_output_path_includes_single_character_base","Output path join retains a single-character non-dot base",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_output_path("x", "page.ppm", output),
+                "0625: output path join failed");
+        require(std::string((const char*)output.data, output.size) == "x/page.ppm",
+                "0625: single-character base was omitted from the output path");
+    }});
     cases.push_back({"0489_join_output_path_accepts_empty_base","Output path join accepts an empty base directory",[](const fs::path&){
         const char base_storage[] = {'x', '\0'};
         const char* empty_base = &base_storage[1];
@@ -15325,6 +15470,13 @@ static std::vector<TestCase> build_cases() {
                 "0489: output path join failed");
         require(std::string((const char*)output.data, output.size) == "page.ppm",
                 "0489: empty base directory changed the relative path");
+    }});
+    cases.push_back({"0626_join_output_path_accepts_null_base","Output path join accepts a null base directory",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_output_path(nullptr, "page.ppm", output),
+                "0626: output path join failed");
+        require(std::string((const char*)output.data, output.size) == "page.ppm",
+                "0626: null base directory changed the relative path");
     }});
     cases.push_back({"0490_parent_path_without_directory","Parent preparation succeeds when a filename has no parent",[](const fs::path&){
         require(ensure_parent_directories("payload.bin"),
@@ -15439,6 +15591,35 @@ static std::vector<TestCase> build_cases() {
         memcpy(archive.data, archive_bits.data(), archive.size);
         require(!archive_is_well_formed(archive),
                 "0860: raw archive parser accepted an extra trailing byte");
+    }});
+    cases.push_back({"0921_empty_raw_archive_stream_callback","Archive parser reports a valid empty raw stream",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 0u),
+                "0921: empty raw archive header failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0921: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        struct EmptyRawVisit {
+            unsigned int calls;
+            bool valid_entry;
+        } visit = {0u, false};
+        auto callback = [](u8 entry_type, const char* path, usize path_length,
+                           const u8* data, usize length, u64, void* context) -> bool {
+            EmptyRawVisit* state = (EmptyRawVisit*)context;
+            ++state->calls;
+            state->valid_entry = entry_type == 2u && path == (const char*)0 &&
+                                 path_length == 0u && data == (const u8*)0 &&
+                                 length == 0u;
+            return true;
+        };
+        require(archive_parse(archive, callback, &visit, (u64*)0) &&
+                    visit.calls == 1u && visit.valid_entry,
+                "0921: parser did not report the empty raw stream correctly");
+        require(archive_is_well_formed(archive),
+                "0921: valid empty raw stream was rejected without a callback");
     }});
     cases.push_back({"0621_archive_partial_nonzero_padding","Partial archive parsing retains an entry before nonzero trailing padding",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -16138,6 +16319,43 @@ static std::vector<TestCase> build_cases() {
         require(text.size == 0u,
                 "0498: near-miss middle selector selected a page");
         text.release();
+        const char* near_miss_middle[] = {"Xiddle", "mXddle", "miXdle", "midXle", "middXe"};
+        for (const char* selector : near_miss_middle) {
+            footer.pages = selector;
+            footer.pages_length = 6u;
+            require(footer_build_page_text(footer, 2u, 3u, text),
+                    "0498: one-character middle selector near-miss failed text construction");
+            require(text.size == 0u,
+                    "0498: one-character middle selector near-miss selected a page");
+            text.release();
+        }
+        footer.text = "last";
+        footer.text_length = 4u;
+        footer.pages = "lasX";
+        footer.pages_length = 4u;
+        require(footer_build_page_text(footer, 3u, 3u, text),
+                "0498: near-miss last selector failed text construction");
+        require(text.size == 0u,
+                "0498: near-miss last selector selected the final page");
+        text.release();
+        footer.pages = "laXt";
+        require(footer_build_page_text(footer, 3u, 3u, text),
+                "0498: altered middle character in last selector failed text construction");
+        require(text.size == 0u,
+                "0498: altered middle character in last selector selected the final page");
+        text.release();
+        footer.pages = "lXst";
+        require(footer_build_page_text(footer, 3u, 3u, text),
+                "0498: altered first character in last selector failed text construction");
+        require(text.size == 0u,
+                "0498: altered first character in last selector selected the final page");
+        text.release();
+        footer.pages = "Xast";
+        require(footer_build_page_text(footer, 3u, 3u, text),
+                "0498: near-miss first character in last selector failed text construction");
+        require(text.size == 0u,
+                "0498: near-miss first character in last selector selected the final page");
+        text.release();
     }});
     cases.push_back({"0608_footer_zero_length_page_filter_is_ignored","Zero-length footer page filters do not filter pages",[](const fs::path&){
         PageFooterConfig footer;
@@ -16177,6 +16395,13 @@ static std::vector<TestCase> build_cases() {
         char* arguments[] = {input_path, long_help};
         require(arguments_request_help(2, arguments),
                 "0612: help token after an input argument was not recognized");
+    }});
+    cases.push_back({"0624_arguments_without_help_scan_to_end","Arguments without help are scanned to the end",[](const fs::path&){
+        char input_path[] = "input.ppm";
+        char verbose_option[] = "--verbose";
+        char* arguments[] = {input_path, verbose_option};
+        require(!arguments_request_help(2, arguments),
+                "0624: arguments without a help token requested help");
     }});
     cases.push_back({"0148_footer_rejects_control_characters","Footer text rejects control characters",[](const fs::path&){
         require(footer_char_is_allowed('A'), "0148: printable footer character was rejected");
@@ -16752,6 +16977,43 @@ static std::vector<TestCase> build_cases() {
                                (void*)0, (u64*)0, false),
                 "0162: strict parsing accepted a truncated file size");
     }});
+    cases.push_back({"0628_archive_partial_truncated_file_size_header","Partial archive parsing retains earlier entries when a compact file-size header is truncated",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        const char path[] = "abcd";
+        require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, sizeof(path) - 1u),
+                "0628: archive setup failed");
+        for (usize i = 0u; i < sizeof(path) - 1u; ++i) {
+            require(archive_bits.write_bits((u8)path[i], 8u),
+                    "0628: path encoding failed");
+        }
+        require(archive_bits.write_bits(0u, 3u) &&
+                    (archive_bits.bit_size() & 7u) == 0u,
+                "0628: compact file-size header did not end at a byte boundary");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0628: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        std::vector<std::string> visited_paths;
+        auto callback = [](u8, const char* item_path, usize path_size,
+                           const u8*, usize, u64, void* context) -> bool {
+            std::vector<std::string>* paths = (std::vector<std::string>*)context;
+            paths->emplace_back(item_path, path_size);
+            return true;
+        };
+        require(archive_parse(archive, callback, &visited_paths, (u64*)0, true) &&
+                    visited_paths.size() == 1u && visited_paths[0] == "a",
+                "0628: partial parsing did not retain exactly the completed entry");
+        visited_paths.clear();
+        require(!archive_parse(archive, callback, &visited_paths, (u64*)0, false) &&
+                    visited_paths.size() == 1u && visited_paths[0] == "a",
+                "0628: strict parsing accepted a truncated compact file-size header");
+    }});
     cases.push_back({"0163_archive_partial_truncated_path","Partial archive parsing retains earlier entries when a path is truncated",[](const fs::path&){
         makocode::BitWriter archive_bits;
         require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
@@ -16773,6 +17035,30 @@ static std::vector<TestCase> build_cases() {
         require(!archive_parse(archive, (ArchiveEntryCallback)0,
                                (void*)0, (u64*)0, false),
                 "0163: strict parsing accepted a truncated path");
+    }});
+    cases.push_back({"0629_archive_partial_rejects_truncated_first_path","Partial archive parsing rejects a truncated path before any entry is emitted",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bits((u8)'b', 8u),
+                "0629: truncated path archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0629: archive buffer allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        usize visited_entries = 0u;
+        auto callback = [](u8, const char*, usize, const u8*, usize, u64,
+                           void* context) -> bool {
+            ++*(usize*)context;
+            return true;
+        };
+        require(!archive_parse(archive, callback, &visited_entries,
+                               (u64*)0, true),
+                "0629: partial parsing accepted an archive with no complete entry");
+        require(visited_entries == 0u,
+                "0629: parser emitted an entry from the truncated path");
     }});
     cases.push_back({"0164_archive_path_length_usize_limit","Archive rejects a path length above the simulated usize limit",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -16980,6 +17266,33 @@ static std::vector<TestCase> build_cases() {
         const std::string path = "dir//file.txt";
         require(is_safe_archive_path(path.data(), path.size()),
                 "0940: archive path rejected repeated separators between safe segments");
+        const std::string trailing_path = "dir//";
+        require(is_safe_archive_path(trailing_path.data(), trailing_path.size()),
+                "0940: archive path rejected repeated trailing separators");
+    }});
+    cases.push_back({"0169a_archive_collects_hidden_dotfiles","Archive collection skips traversal entries but retains hidden dotfiles",[](const fs::path&){
+        const std::string id = "0169a_archive_collects_hidden_dotfiles";
+        fs::path input = make_work_dir(id) / "input";
+        fs::path hidden_directory = input / ".nested";
+        fs::create_directories(hidden_directory);
+        write_file(input / ".hidden", "single-dot hidden file");
+        write_file(input / "..hidden", "double-dot hidden file");
+        write_file(hidden_directory / "inside.txt", "hidden directory file");
+        ArchiveBuildContext archive;
+        require(archive_init(archive), "0169a: archive initialization failed");
+        require(archive_collect_directory(input.c_str(), "input", archive),
+                "0169a: archive collection failed on traversal entries or hidden dotfiles");
+        std::set<std::string> collected_paths;
+        for (usize cursor = 0u; cursor < archive.path_registry.size;) {
+            const char* path = reinterpret_cast<const char*>(archive.path_registry.data + cursor);
+            collected_paths.insert(path);
+            cursor += std::strlen(path) + 1u;
+        }
+        const std::set<std::string> expected_paths = {
+            "input", "input/.hidden", "input/..hidden", "input/.nested",
+            "input/.nested/inside.txt"};
+        require(collected_paths == expected_paths && archive.entry_count == expected_paths.size(),
+                "0169a: traversal entries were not skipped or hidden dotfiles were omitted");
     }});
     cases.push_back({"0170_archive_rejects_fifo_input","Archive collection rejects unsupported FIFO entries",[](const fs::path&){
         const std::string id = "0170_archive_rejects_fifo_input";
@@ -17177,6 +17490,14 @@ static std::vector<TestCase> build_cases() {
                     "base\\file",
                 "0179: backslash-terminated base gained a separator");
     }});
+    cases.push_back({"0630_join_fs_path_empty_base","Filesystem path joins do not add a separator for an empty base",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_fs_path("", "file", output),
+                "0630: empty-base path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "file",
+                "0630: empty base gained a leading separator");
+    }});
     cases.push_back({"0180_join_rel_path_allocation_failure","Relative path join reports allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
         minify_allocation_count = 0ul;
@@ -17216,6 +17537,27 @@ static std::vector<TestCase> build_cases() {
                     "directory/nested/file.txt",
                 "0182: backslash separator was not normalized");
     }});
+    cases.push_back({"0631_join_rel_path_existing_separator","Relative path joins preserve a trailing slash",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_rel_path("directory/", "file.txt", output),
+                "0631: slash-terminated relative path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "directory/file.txt",
+                "0631: slash-terminated base gained a duplicate separator");
+    }});
+    cases.push_back({"0632_join_rel_path_empty_base","Relative path joins omit an empty optional base",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(join_rel_path("", "file.txt", output),
+                "0632: empty-base relative path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "file.txt",
+                "0632: empty base added a leading separator");
+        require(join_rel_path((const char*)0, "file.txt", output),
+                "0632: null-base relative path join failed");
+        require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
+                    "file.txt",
+                "0632: null base changed the relative path");
+    }});
     cases.push_back({"0183_normalize_store_path_output_allocation_failure","Store path normalization reports output allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
         minify_allocation_count = 0ul;
@@ -17234,6 +17576,13 @@ static std::vector<TestCase> build_cases() {
         require(!normalize_store_path("/", output),
                 "0184: filesystem root was accepted as a store basename");
     }});
+    cases.push_back({"0633_normalize_store_path_realpath_failure","Store path normalization rejects an unresolved path",[](const fs::path&){
+        makocode::ByteBuffer output;
+        require(!normalize_store_path("", output),
+                "0633: an empty path was accepted after realpath failed");
+        require(output.data == (u8*)0 && output.size == 0u,
+                "0633: failed normalization retained output data");
+    }});
     cases.push_back({"0185_normalize_store_path_current_directory","Store path normalization resolves the current directory basename",[](const fs::path&){
         const std::string expected = fs::current_path().filename().string();
         require(!expected.empty(),
@@ -17244,6 +17593,20 @@ static std::vector<TestCase> build_cases() {
         require(std::string(reinterpret_cast<const char*>(output.data), output.size) ==
                     expected,
                 "0185: current directory normalized to the wrong basename");
+    }});
+    cases.push_back({"0634_normalize_store_path_fallback_output_allocation_failure","Store path normalization reports fallback basename allocation failure",[](const fs::path&){
+        makocode::ByteBuffer output;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool normalized = normalize_store_path(".", output);
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long allocation_count = minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        require(failed_allocation_size != 0ul && allocation_count == 2ul,
+                "0634: fallback basename output allocation did not fail");
+        require(!normalized && output.data == (u8*)0 && output.size == 0u,
+                "0634: path normalization retained a result after fallback output allocation failed");
     }});
     cases.push_back({"0187_normalize_store_path_component_limit","Store path normalization rejects too many components",[](const fs::path&){
         std::string path;
@@ -17318,8 +17681,27 @@ static std::vector<TestCase> build_cases() {
         require(archive_init(archive), "0198: archive initialization failed");
         require(!archive_add_directory(archive, ""),
                 "0198: empty archive directory path was accepted");
-        require(archive.entry_count == 0u,
-                "0198: empty path changed the archive entry count");
+        require(archive.entry_count == 0u && archive.entries.bit_size() == 0u &&
+                    archive.path_registry.size == 0u,
+                "0198: empty path changed the archive state");
+    }});
+    cases.push_back({"0941_archive_add_directory_path_length_limit","Archive directories reject paths above the configured maximum without changing state",[](const fs::path&){
+        const std::string id = "0941_archive_add_directory_path_length_limit";
+        ArchiveBuildContext archive;
+        require(archive_init(archive), id + ": archive initialization failed");
+        usize previous_limit = archive_add_directory_path_max_override;
+        archive_add_directory_path_max_override = 3u;
+        bool added_long_path = archive_add_directory(archive, "abcd");
+        bool unchanged_after_rejection = archive.entry_count == 0u &&
+            archive.entries.bit_size() == 0u && archive.path_registry.size == 0u;
+        bool added_limit_path = archive_add_directory(archive, "abc");
+        archive_add_directory_path_max_override = previous_limit;
+        require(!added_long_path && unchanged_after_rejection,
+                id + ": over-limit path was accepted or changed archive state");
+        require(added_limit_path && archive.entry_count == 1u &&
+                    archive.path_registry.size == sizeof("abc") &&
+                    std::memcmp(archive.path_registry.data, "abc", sizeof("abc")) == 0,
+                id + ": path at the configured limit was rejected");
     }});
     cases.push_back({"0199_archive_path_registry_allocation_failure","Archive path registration reports allocation failure",[](const fs::path&){
         ArchiveBuildContext archive;
@@ -17352,6 +17734,71 @@ static std::vector<TestCase> build_cases() {
                 "0200: archive byte append succeeded after writer allocation failed");
         require(writer.bit_size() == 0u,
                 "0200: failed archive byte append advanced the writer");
+    }});
+    cases.push_back({"0928_archive_append_bytes_null_data_zero_fills","Archive byte append zero-fills a null source",[](const fs::path&){
+        makocode::BitWriter writer;
+        require(archive_append_bytes(writer, (const u8*)0, 3u),
+                "0928: null archive byte source was rejected");
+        const u8* appended = writer.data();
+        require(writer.bit_size() == 24u && writer.byte_size() == 3u && appended,
+                "0928: null source did not append the requested byte count");
+        require(appended[0] == 0u && appended[1] == 0u && appended[2] == 0u,
+                "0928: null source did not append zero bytes");
+    }});
+    cases.push_back({"0926_archive_add_file_propagates_header_and_length_failures","Archive file addition reports invalid headers and compact-length append failures",[](const fs::path&){
+        const std::string id = "0926_archive_add_file_propagates_header_and_length_failures";
+        ArchiveBuildContext empty_path_archive;
+        require(archive_init(empty_path_archive),
+                id + ": empty-path archive initialization failed");
+        require(!archive_add_file(empty_path_archive, "", (const u8*)0, 0u) &&
+                    empty_path_archive.entry_count == 0u &&
+                    empty_path_archive.entries.bit_size() == 0u,
+                id + ": archive accepted an empty file path or appended entry bits");
+
+        u8 prior_contents[61];
+        std::memset(prior_contents, 0xA5, sizeof(prior_contents));
+        const std::string long_path(62u, 'p');
+        ArchiveBuildContext length_failure_archive;
+        require(archive_init(length_failure_archive) &&
+                    archive_add_file(length_failure_archive, "a", prior_contents,
+                                     sizeof(prior_contents)),
+                id + ": compact-length failure fixture setup failed");
+        require(length_failure_archive.entries.bit_size() == 514u,
+                id + ": fixture did not position the next entry near the writer boundary");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool added = archive_add_file(length_failure_archive, long_path.c_str(),
+                                      (const u8*)0, 0u);
+        unsigned long allocation_count = minify_allocation_count;
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!added && length_failure_archive.entries.failed &&
+                    length_failure_archive.entries.bit_size() == 1024u &&
+                    length_failure_archive.entry_count == 2u,
+                id + ": file addition succeeded or lost the compact-length writer failure");
+        require(allocation_count == 2ul && failed_allocation_size == 256ul,
+                id + ": allocation failure did not occur while writing the compact file length");
+    }});
+    cases.push_back({"0927_archive_add_directory_propagates_header_failure","Archive directory addition reports entry-header writer allocation failure",[](const fs::path&){
+        const std::string id = "0927_archive_add_directory_propagates_header_failure";
+        ArchiveBuildContext archive;
+        require(archive_init(archive),
+                id + ": archive initialization failed");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool added = archive_add_directory(archive, "directory");
+        unsigned long allocation_count = minify_allocation_count;
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(allocation_count == 2ul && failed_allocation_size == 64ul,
+                id + ": allocation failure did not hit the directory entry-header writer");
+        require(!added && archive.entries.failed &&
+                    archive.entries.bit_size() == 0u && archive.entry_count == 0u,
+                id + ": directory addition succeeded or advanced after header write failure");
+        require(archive.path_registry.size == sizeof("directory"),
+                id + ": failed header did not retain its registered path consistently");
     }});
     cases.push_back({"0201_read_entire_file_close_failure","File read reports close failure and releases its buffer",[](const fs::path&){
         const std::string id = "0201_read_entire_file_close_failure";
@@ -21906,6 +22353,8 @@ int main(int argc, char** argv) {
                        test.id == "0175_archive_collect_join_rel_alloc_failure" ||
                        test.id == "0196_join_fs_path_allocation_failure" ||
                        test.id == "0199_archive_path_registry_allocation_failure" ||
+                       test.id == "0926_archive_add_file_propagates_header_and_length_failures" ||
+                       test.id == "0927_archive_add_directory_propagates_header_failure" ||
                        test.id == "0194_archive_raw_stream_symlink_race" ||
                        test.id == "0201_read_entire_file_close_failure" ||
                        test.id == "0203_read_entire_stdin_read_failure" ||
@@ -21914,9 +22363,12 @@ int main(int argc, char** argv) {
                        test.id == "0999_archive_collect_file_add_failure" ||
                        test.id == "0366_write_all_fd_rejects_broken_pipe" ||
                        test.id == "0200_archive_append_bytes_allocation_failure" ||
+                       test.id == "0923_archive_finalize_copy_writer_allocation_failure" ||
+                       test.id == "0924_archive_finalize_initial_writer_allocation_failure" ||
                        test.id == "0172_archive_collection_read_failure" ||
                        test.id == "0180_join_rel_path_allocation_failure" ||
                        test.id == "0183_normalize_store_path_output_allocation_failure" ||
+                       test.id == "0634_normalize_store_path_fallback_output_allocation_failure" ||
                        test.id == "0191_normalize_store_path_scratch_allocation_failure" ||
                        test.id == "0229_render_rejects_header_allocation_failure" ||
                        test.id == "0231_render_rejects_reservation_mask_allocation_failure" ||
