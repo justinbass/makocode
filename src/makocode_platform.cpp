@@ -75,6 +75,7 @@ bool write_terminal_text(int fd, const char* text, size_t length) {
 #ifdef MAKOCODE_TEST_BUILD
 extern "C" void* makocode_test_malloc(size_t size);
 extern "C" void makocode_test_free(void* ptr);
+extern "C" char* makocode_test_last_realpath_result;
 #endif
 
 extern "C" void* makocode_platform_malloc(size_t size) {
@@ -314,7 +315,11 @@ extern "C" void makocode_platform_close_directory(MakoPlatformDirectory* directo
 }
 
 extern "C" char* makocode_platform_realpath(const char* path) {
-    return ::realpath(path, 0);
+    char* resolved = ::realpath(path, 0);
+#ifdef MAKOCODE_TEST_BUILD
+    makocode_test_last_realpath_result = resolved;
+#endif
+    return resolved;
 }
 
 extern "C" const char* makocode_platform_getenv(const char* name) {

@@ -23222,6 +23222,9 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
         u64 page_capacity_symbols = bits_per_page / 32u;
         u64 physical_page_capacity_symbols = page_capacity_symbols +
             page_salt_symbol_count;
+#ifdef MAKOCODE_TEST_BUILD
+        extern uint64_t makocode_test_page_palette_capacity_limit;
+#endif
         u32 symbol_q = use_custom_palette
                            ? mapping.custom_palette_count
                            : (1u << sample_bits);
@@ -23231,7 +23234,14 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                               profile) ||
             (page_symbol_count && !frame_data) ||
             page_capacity_symbols < page_symbol_count ||
-            physical_page_capacity_symbols > (u64)USIZE_MAX_VALUE / 8u ||
+            physical_page_capacity_symbols >
+#ifdef MAKOCODE_TEST_BUILD
+                ((u64)(makocode_test_page_palette_capacity_limit
+                           ? makocode_test_page_palette_capacity_limit
+                           : (u64)USIZE_MAX_VALUE) / 8u) ||
+#else
+                ((u64)USIZE_MAX_VALUE / 8u) ||
+#endif
             !page_palette_dots.ensure((usize)physical_page_capacity_symbols * 8u)) return false;
         page_palette_dots.size = (usize)physical_page_capacity_symbols * 8u;
         if (page_salt_symbol_count) {
@@ -23372,8 +23382,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                               mapping.symbol_placement_salt,
                                               mapping.symbol_payload_password_context
                                                   ? mapping.symbol_payload_password_context->shuffle_key()
-                                                  : 0) ||
-        payload_pixel_count < 8u) {
+                                                  : 0)) {
         console_line(2, "encode_page_to_ppm: failed to build payload rank map");
         return false;
     }
@@ -23382,7 +23391,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     if (footer_render_layout.over_barcode && has_footer_text) {
         u64 active_pixel_count = page_segment_bits / fixed_bits_per_pixel +
                                  ((page_segment_bits % fixed_bits_per_pixel) ? 1u : 0u);
-        if (palette_symbol_mode) active_pixel_count += page_salt_symbol_count * 8u;
+        active_pixel_count += page_salt_symbol_count * 8u;
         u32 last_active_row = 0u;
         for (u64 pixel = 0u; pixel < total_data_pixels; ++pixel) {
             if (payload_ranks[(usize)pixel] < active_pixel_count) {
@@ -23396,6 +23405,10 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
         footer_render_layout.text_top_row = active_rows > text_height
                                                  ? active_rows - text_height
                                                  : 0u;
+#ifdef MAKOCODE_TEST_BUILD
+        extern unsigned int makocode_test_footer_text_top_row;
+        makocode_test_footer_text_top_row = footer_render_layout.text_top_row;
+#endif
     }
 
     u32 background_symbol = 0u;
@@ -23414,14 +23427,6 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
         }
     } else if (palette_symbol_mode) {
         palette_for_mode(mapping.color_channels, symbol_palette, symbol_palette_size);
-        u32 brightest_luminance = palette_color_luminance(symbol_palette[0u]);
-        for (u32 i = 1u; i < symbol_palette_size; ++i) {
-            u32 luminance = palette_color_luminance(symbol_palette[i]);
-            if (luminance > brightest_luminance) {
-                brightest_luminance = luminance;
-                background_symbol = i;
-            }
-        }
     }
     makocode::ByteBuffer metadata_noise_symbols;
     if (have_metadata_tile) {

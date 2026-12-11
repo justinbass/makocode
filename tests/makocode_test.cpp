@@ -50,6 +50,8 @@
 static unsigned long minify_allocation_count=0;
 static unsigned long minify_allocation_failure_at=0;
 static unsigned long minify_allocation_failure_size=0;
+extern "C" char* makocode_test_last_realpath_result=nullptr;
+static unsigned long makocode_test_realpath_free_count=0ul;
 unsigned int makocode_test_decode_payload_extraction_failures=0u;
 bool makocode_test_force_metadata_free_candidate_ambiguity=false;
 bool makocode_test_force_metadata_free_candidate_restore=false;
@@ -67,7 +69,9 @@ bool makocode_test_fail_fit_metadata_tile_build=false;
 bool makocode_test_fail_later_page_metadata_tile_build=false;
 unsigned int makocode_test_later_page_metadata_tile_failures=0u;
 uint64_t makocode_test_output_pixel_count_override=0u;
+uint64_t makocode_test_page_palette_capacity_limit=0u;
 unsigned int makocode_test_output_pixel_overflow_guard_hits=0u;
+unsigned int makocode_test_footer_text_top_row=0xFFFFFFFFu;
 namespace makocode { bool makocode_test_fail_stealth_random=false; }
 unsigned int makocode_test_archive_add_file_calls=0u;
 unsigned int makocode_test_archive_add_file_fail_at=0u;
@@ -140,6 +144,10 @@ extern "C" void* makocode_test_malloc(size_t size) {
 }
 
 extern "C" void makocode_test_free(void* ptr) {
+    if(ptr&&ptr==makocode_test_last_realpath_result){
+        ++makocode_test_realpath_free_count;
+        makocode_test_last_realpath_result=nullptr;
+    }
     if(ptr&&ptr==watch_platform_free_pointer){
         ++watch_platform_free_count;
         if(watch_platform_free_zero_size){
@@ -7418,6 +7426,21 @@ static std::vector<TestCase> build_cases() {
     cases.push_back({"0139_byte_buffer_append",
                      "ByteBuffer append validates aliases, capacity, and null input",
                      [](const fs::path&) {
+                         makocode::ByteBuffer capacity_buffer;
+                         require(capacity_buffer.reserve(128u),
+                                 "ByteBuffer capacity fixture allocation failed");
+                         capacity_buffer.size = 1u;
+                         capacity_buffer.data[0] = 0xA7u;
+                         const u8* capacity_data_before_ensure = capacity_buffer.data;
+                         const usize capacity_size_before_ensure = capacity_buffer.size;
+                         const usize capacity_before_ensure = capacity_buffer.capacity;
+                         require(capacity_buffer.ensure(capacity_buffer.capacity),
+                                 "ByteBuffer rejected an already satisfied ensure");
+                         require(capacity_buffer.data == capacity_data_before_ensure &&
+                                     capacity_buffer.size == capacity_size_before_ensure &&
+                                     capacity_buffer.capacity == capacity_before_ensure &&
+                                     capacity_buffer.data[0] == 0xA7u,
+                                 "ByteBuffer satisfied ensure changed its state");
                          makocode::ByteBuffer buffer;
                          for (u8 value = 0u; value < 64u; ++value) {
                              require(buffer.push(value), "ByteBuffer setup allocation failed");
@@ -7699,6 +7722,17 @@ static std::vector<TestCase> build_cases() {
         require(!handled && !mapping.page_width_set,
                 "0223: rejected page width changed the mapping");
     }});
+    cases.push_back({"0942_cli_rejects_nonnumeric_page_width","Page-width parser rejects a numeric prefix followed by a suffix",[](const fs::path&){
+        char option[] = "--page-width=12px";
+        char* args[] = {option};
+        int arg_index = 0;
+        bool handled = false;
+        ImageMappingConfig mapping;
+        require(!process_image_mapping_option(1, args, &arg_index, mapping, "encode", &handled),
+                "0942: parser accepted a page width with a nonnumeric suffix");
+        require(arg_index == 0 && !handled && !mapping.page_width_set,
+                "0942: rejected page width changed parser state");
+    }});
     cases.push_back({"0211_cli_rejects_empty_page_width","Page-width parser rejects an empty value",[](const fs::path&){
         char option[] = "--page-width=";
         char* args[] = {option};
@@ -7900,6 +7934,12 @@ static std::vector<TestCase> build_cases() {
                                                sizeof(palette_text) - 1u, "test") &&
                     image_mapping_build_custom_palette(mapping, "test"),
                 id + ": could not build the four-color palette");
+        makocode::PaletteSymbolPasswordContext ring_noise_context;
+        const char ring_noise_password[] = "metadata-ring-noise";
+        require(ring_noise_context.derive(ring_noise_password,
+                                          sizeof(ring_noise_password) - 1u),
+                id + ": could not derive the metadata noise password");
+        mapping.symbol_placement_password_context = &ring_noise_context;
         makocode::EncoderContext encoder;
         encoder.config.palette_size = 4u;
         encoder.config.ecc_redundancy = 0.75;
@@ -8013,9 +8053,41 @@ static std::vector<TestCase> build_cases() {
         }
         require(non_endpoint_guard_pixels > 0u,
                 id + ": guard cells did not render with palette noise beyond the light/dark endpoints");
-        require(guard_symbol_checksum == 12247527806360534212ull,
+        require(guard_symbol_checksum == 6585087196484113170ull,
                 id + ": deterministic metadata guard noise changed: " +
                     std::to_string(guard_symbol_checksum));
+
+        makocode::ByteBuffer short_frame_a, short_frame_b;
+        require(frame.size >= 7u && short_frame_a.ensure(7u) &&
+                    short_frame_b.ensure(7u),
+                id + ": could not prepare short frame-prefix fixtures");
+        memcpy(short_frame_a.data, frame.data, 7u);
+        memcpy(short_frame_b.data, frame.data, 7u);
+        short_frame_a.size = 7u;
+        short_frame_b.size = 7u;
+        short_frame_b.data[0] ^= 0x80u;
+        FooterLayout trailing_footer = footer;
+        makocode::ByteBuffer short_render_a, short_render_b;
+        MetadataTile::Values short_tile_a, short_tile_b;
+        require(encode_page_to_ppm(
+                    mapping, short_frame_a, frame_bit_count, bits_per_page,
+                    width, height, 1u, bits_per_page, &encoder.ecc_info(), 0.0,
+                    nullptr, 0u, trailing_footer, short_render_a,
+                    encoder.ecc_info().unknown_error_budget,
+                    encoder.ecc_info().overlay_erasure_budget, true,
+                    &short_tile_a, nullptr, 2u) &&
+                    encode_page_to_ppm(
+                        mapping, short_frame_b, frame_bit_count, bits_per_page,
+                        width, height, 1u, bits_per_page, &encoder.ecc_info(), 0.0,
+                        nullptr, 0u, trailing_footer, short_render_b,
+                        encoder.ecc_info().unknown_error_budget,
+                        encoder.ecc_info().overlay_erasure_budget, true,
+                        &short_tile_b, nullptr, 2u),
+                id + ": could not render short-buffer trailing pages");
+        require(short_render_a.size == short_render_b.size &&
+                    memcmp(short_render_a.data, short_render_b.data,
+                           short_render_a.size) != 0,
+                id + ": short frame-prefix bytes did not affect guard noise");
     }});
     cases.push_back({"0223_metadata_outer_length_row_uses_palette_symbols","Outer metadata length row renders its encoded palette symbols",[](const fs::path& work){
         const std::string id = "0223_metadata_outer_length_row_uses_palette_symbols";
@@ -8379,7 +8451,7 @@ static std::vector<TestCase> build_cases() {
         require(!ok,
                 id + ": page rendering accepted a symbol outside the field");
     }});
-    cases.push_back({"0228_render_rejects_unaligned_field_symbol_offset","Page rendering rejects a misaligned field-symbol offset before metadata construction",[](const fs::path&){
+    cases.push_back({"0228_render_rejects_unaligned_field_symbol_offset","Page rendering rejects a misaligned field-symbol offset before metadata construction",[](const fs::path& work){
         const std::string id = "0228_render_rejects_unaligned_field_symbol_offset";
         const char palette_text[] = "#FF0000 #0000FF #FFFFFF #000000";
         ImageMappingConfig mapping;
@@ -8423,6 +8495,17 @@ static std::vector<TestCase> build_cases() {
         makocode::ByteBuffer rendered;
         MetadataTile::Values tile;
         metadata_tile_build_call_count = 0u;
+        fs::path alignment_error_path = work / "alignment.err";
+        int saved_alignment_stderr = dup(STDERR_FILENO);
+        int alignment_error_fd = open(alignment_error_path.c_str(),
+                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_alignment_stderr >= 0 && alignment_error_fd >= 0,
+                id + ": could not prepare alignment diagnostic capture");
+        bool previous_alignment_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        require(dup2(alignment_error_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect alignment diagnostic");
+        close(alignment_error_fd);
         bool ok = encode_page_to_ppm(mapping, frame, invalid_frame_bit_count,
                                      1u, width, height, 1u, bits_per_page,
                                      &encoder.ecc_info(), 0.0, nullptr, 0u,
@@ -8430,10 +8513,35 @@ static std::vector<TestCase> build_cases() {
                                      encoder.ecc_info().unknown_error_budget,
                                      encoder.ecc_info().overlay_erasure_budget,
                                      true, &tile, nullptr, page_count);
+        std::fflush(stderr);
+        makocode_test_quiet_stderr = previous_alignment_quiet;
+        require(dup2(saved_alignment_stderr, STDERR_FILENO) >= 0,
+                id + ": could not restore alignment diagnostic output");
+        close(saved_alignment_stderr);
         require(!ok,
                 id + ": page rendering accepted an unaligned field-symbol offset");
+        std::string alignment_diagnostic = read_file(alignment_error_path);
+        require(alignment_diagnostic.find(
+                    "encode_page_to_ppm: field-symbol page segment is not aligned") !=
+                    std::string::npos,
+                id + ": unaligned field-symbol offset diagnostic was not emitted");
         require(metadata_tile_build_call_count == 0u,
                 id + ": metadata construction began before alignment rejection");
+        const u64 invalid_segment_bit_count = frame_bit_count + 1u;
+        require(invalid_segment_bit_count < bits_per_page,
+                id + ": fixture cannot isolate a misaligned page segment length");
+        metadata_tile_build_call_count = 0u;
+        bool unaligned_segment_ok = encode_page_to_ppm(
+            mapping, frame, invalid_segment_bit_count, 0u,
+            width, height, 1u, bits_per_page, &encoder.ecc_info(), 0.0,
+            nullptr, 0u, footer, rendered,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, &tile,
+            nullptr, page_count);
+        require(!unaligned_segment_ok,
+                id + ": page rendering accepted an unaligned field-symbol segment length");
+        require(metadata_tile_build_call_count == 0u,
+                id + ": metadata construction began before segment-length rejection");
     }});
     cases.push_back({"0228_render_rejects_missing_field_symbol_storage","Page rendering rejects a nonempty field-symbol stream without backing storage",[](const fs::path&){
         const std::string id = "0228_render_rejects_missing_field_symbol_storage";
@@ -8599,16 +8707,57 @@ static std::vector<TestCase> build_cases() {
                          record_platform_allocation_sizes = true;
                          makocode::ByteBuffer control_render;
                          MetadataTile::Values tile;
+                         MetadataTile::PayloadRankMapCache rank_cache;
                          bool control_ok = encode_page_to_ppm(
                              mapping, frame, frame_bit_count, 0u, width, height,
                              1u, bits_per_page, &encoder.ecc_info(), 0.0,
                              nullptr, 0u, footer, control_render,
                              encoder.ecc_info().unknown_error_budget,
                              encoder.ecc_info().overlay_erasure_budget,
-                             true, &tile, nullptr, page_count);
+                             true, &tile, &rank_cache, page_count);
                          record_platform_allocation_sizes = false;
                          require(control_ok && !platform_allocation_sizes.empty(),
                                  id + ": control page render failed");
+                         makocode::PaletteSymbolProfile profile;
+                         makocode::ByteBuffer expected_unused_symbols;
+                         require(makocode::palette_symbol_profile(
+                                     mapping.custom_palette_count, profile) &&
+                                     expected_unused_symbols.ensure(unused_symbol_bytes),
+                                 id + ": could not prepare expected unused symbols");
+                         expected_unused_symbols.size = unused_symbol_bytes;
+                         memset(expected_unused_symbols.data, 0,
+                                expected_unused_symbols.size);
+                         require(makocode::palette_symbol_public_whiten(
+                                     profile, expected_unused_symbols, false,
+                                     used_symbols),
+                                 id + ": could not derive expected public whitening");
+                         u8 expected_unused_dots[8] = {};
+                         require(makocode::palette_symbol_to_dots(
+                                     profile, read_le_u32(expected_unused_symbols.data),
+                                     expected_unused_dots),
+                                 id + ": could not convert the expected unused symbol");
+                         const u64* ranks = (const u64*)rank_cache.page_rank_map.data;
+                         const usize data_pixels = (usize)width * data_height;
+                         const u64 first_unused_rank = used_symbols * 8u;
+                         usize first_unused_pixel = (usize)USIZE_MAX_VALUE;
+                         for (usize pixel = 0u; pixel < data_pixels; ++pixel) {
+                             if (ranks[pixel] == first_unused_rank) {
+                                 first_unused_pixel = pixel;
+                                 break;
+                             }
+                         }
+                         require(first_unused_pixel != (usize)USIZE_MAX_VALUE,
+                                 id + ": no payload pixel maps to the first unused palette dot");
+                         const std::string ppm_header = "P6\n220 220\n255\n";
+                         const PaletteColor& expected_color =
+                             mapping.custom_palette[expected_unused_dots[0u]];
+                         const u8 expected_rgb[3] = {
+                             expected_color.r, expected_color.g, expected_color.b};
+                         const usize first_unused_rgb_offset = ppm_header.size() +
+                             first_unused_pixel * 3u;
+                         require(memcmp(control_render.data + first_unused_rgb_offset,
+                                        expected_rgb, sizeof(expected_rgb)) == 0,
+                                 id + ": unused palette symbol did not use deterministic public whitening");
                          size_t unused_symbol_allocation_index =
                              platform_allocation_sizes.size();
                          unsigned matching_allocation_pairs = 0u;
@@ -8662,7 +8811,8 @@ static std::vector<TestCase> build_cases() {
                                      failed_page_palette_allocation_size ==
                                          page_palette_capacity &&
                                      failed_page_palette_allocation_index ==
-                                         page_palette_allocation_index + 1u,
+                                         page_palette_allocation_index + 1u &&
+                                     failed_page_palette_render.size == ppm_header.size(),
                                  id + ": page palette-dot allocation failure was not propagated");
 
                          makocode::ByteBuffer failed_render;
@@ -9132,6 +9282,8 @@ static std::vector<TestCase> build_cases() {
             pixel_buffer_allocation_size *= 2ul;
         }
         bool found_pixel_buffer_failure = false;
+        unsigned long observed_pixel_buffer_failure_at = 0ul;
+        unsigned long observed_pixel_buffer_failure_size = 0ul;
         for (unsigned long failure_at = 1ul;
              failure_at <= 256ul && !found_pixel_buffer_failure;
              ++failure_at) {
@@ -9157,9 +9309,13 @@ static std::vector<TestCase> build_cases() {
                 memcmp(rendered.data, expected_header,
                        sizeof(expected_header) - 1u) == 0) {
                 found_pixel_buffer_failure = true;
+                observed_pixel_buffer_failure_at = failure_at;
+                observed_pixel_buffer_failure_size = failed_allocation_size;
             }
         }
-        require(found_pixel_buffer_failure,
+        require(found_pixel_buffer_failure &&
+                    observed_pixel_buffer_failure_at > 0ul &&
+                    observed_pixel_buffer_failure_size == pixel_buffer_allocation_size,
                 id + ": could not target the PPM pixel-buffer allocation failure");
     }});
     cases.push_back({"0235_build_frame_rejects_frame_buffer_allocation_failure","Frame construction rejects final buffer allocation failure",[](const fs::path&){
@@ -11991,6 +12147,387 @@ static std::vector<TestCase> build_cases() {
                 id + ": metadata tile construction failed");
         require(tile_dark.r == 255u && tile_dark.g == 0u && tile_dark.b == 255u,
                 id + ": metadata tile did not select magenta as the darkest standard color");
+    }});
+    cases.push_back({"0943_builtin_palette_stream_renders","Palette-symbol pages render payload colors from the built-in palette",[](const fs::path& work){
+        const std::string id = "0943_builtin_palette_stream_renders";
+        ImageMappingConfig mapping;
+        mapping.color_channels = 2u;
+        makocode::EncoderContext encoder;
+        encoder.config.palette_size = 4u;
+        encoder.config.ecc_redundancy = 0.75;
+        const char payload[] = "built-in palette page rendering";
+        require(encoder.set_payload((const u8*)payload, sizeof(payload) - 1u) &&
+                    encoder.build() && encoder.ecc_info().palette_symbol_stream,
+                id + ": could not build a palette-symbol stream");
+        makocode::ByteBuffer frame;
+        u64 frame_bit_count = 0u;
+        require(build_frame_bits(encoder, frame, frame_bit_count),
+                id + ": could not build frame bits");
+        const u32 width = 220u, height = 220u;
+        PageFooterConfig footer_config;
+        FooterLayout footer;
+        u32 data_height = height;
+        u64 bits_per_page = 0u, page_count = 0u;
+        require(compute_page_layout(mapping, footer_config, frame_bit_count,
+                                    width, height, footer, data_height,
+                                    bits_per_page, page_count, &encoder.ecc_info(),
+                                    0.0, encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget) &&
+                    page_count == 1u,
+                id + ": could not lay out a single built-in palette page");
+        makocode::ByteBuffer rendered;
+        MetadataTile::Values tile;
+        platform_allocation_sizes.clear();
+        minify_allocation_count = 0ul;
+        bool previous_record_allocations = record_platform_allocation_sizes;
+        record_platform_allocation_sizes = true;
+        bool rendered_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u,
+            footer, rendered, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, &tile, nullptr,
+            page_count);
+        record_platform_allocation_sizes = previous_record_allocations;
+        std::vector<size_t> render_allocations = platform_allocation_sizes;
+        require(rendered_ok,
+                id + ": built-in palette page did not render");
+        size_t palette_dot_allocation_size = 64u;
+        while (palette_dot_allocation_size <
+               (size_t)(bits_per_page / 32u) * 8u) {
+            palette_dot_allocation_size *= 2u;
+        }
+        size_t output_pixel_allocation_index = render_allocations.size();
+        const size_t output_pixel_bytes = (size_t)width * height * 3u;
+        for (size_t index = 0u; index < render_allocations.size(); ++index) {
+            if (render_allocations[index] >= output_pixel_bytes) {
+                output_pixel_allocation_index = index;
+                break;
+            }
+        }
+        require(output_pixel_allocation_index < render_allocations.size(),
+                id + ": did not record the output-pixel buffer allocation");
+        size_t palette_dot_allocation_index = render_allocations.size();
+        for (size_t index = output_pixel_allocation_index + 1u;
+             index < render_allocations.size(); ++index) {
+            if (render_allocations[index] == palette_dot_allocation_size) {
+                palette_dot_allocation_index = index;
+                break;
+            }
+        }
+        require(palette_dot_allocation_index < render_allocations.size(),
+                id + ": did not record the palette-dot buffer allocation");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at =
+            (unsigned long)palette_dot_allocation_index + 1ul;
+        makocode::ByteBuffer failed_render;
+        const fs::path failed_render_diagnostics =
+            work / "palette-dot-allocation-failure.err";
+        int saved_stderr = dup(STDERR_FILENO);
+        int diagnostic_fd = open(failed_render_diagnostics.c_str(),
+                                 O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                id + ": could not prepare allocation-failure diagnostic capture");
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect allocation-failure diagnostics");
+        close(diagnostic_fd);
+        bool was_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
+        bool failed_render_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u,
+            footer, failed_render, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, nullptr, nullptr,
+            page_count);
+        makocode_test_quiet_stderr = was_quiet;
+        std::fflush(stderr);
+        int restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        std::string failed_render_error = read_file(failed_render_diagnostics);
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long failed_allocation_index = minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        require(restore_stderr_status >= 0 && failed_render_error.empty() &&
+                    !failed_render_ok &&
+                    failed_allocation_size == palette_dot_allocation_size &&
+                    failed_allocation_index == palette_dot_allocation_index + 1u,
+                id + ": palette-dot allocation failure was not handled at its source");
+        size_t metadata_noise_allocation_index = render_allocations.size();
+        for (size_t index = render_allocations.size(); index > 0u; --index) {
+            if (render_allocations[index - 1u] == 4096u) {
+                metadata_noise_allocation_index = index - 1u;
+                break;
+            }
+        }
+        require(metadata_noise_allocation_index < render_allocations.size(),
+                id + ": did not record the metadata-noise allocation");
+        minify_allocation_count = 0ul;
+        watch_platform_allocation_at =
+            (unsigned long)metadata_noise_allocation_index + 1ul;
+        watch_platform_free_pointer = nullptr;
+        watch_platform_free_count = 0ul;
+        bool cleanup_previous_record_allocations = record_platform_allocation_sizes;
+        record_platform_allocation_sizes = true;
+        makocode::ByteBuffer cleanup_render;
+        bool cleanup_render_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u,
+            footer, cleanup_render, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, nullptr, nullptr,
+            page_count);
+        record_platform_allocation_sizes = cleanup_previous_record_allocations;
+        unsigned long watched_noise_free_count = watch_platform_free_count;
+        bool watched_noise_pointer_retained = watch_platform_free_pointer != nullptr;
+        watch_platform_allocation_at = 0ul;
+        watch_platform_free_pointer = nullptr;
+        require(cleanup_render_ok && watched_noise_free_count == 1ul &&
+                    !watched_noise_pointer_retained,
+                id + ": metadata-noise buffer was not freed by render cleanup");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at =
+            (unsigned long)metadata_noise_allocation_index + 1ul;
+        makocode::ByteBuffer failed_noise_render;
+        bool failed_noise_render_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u,
+            footer, failed_noise_render, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, nullptr, nullptr,
+            page_count);
+        unsigned long failed_noise_allocation_size = minify_allocation_failure_size;
+        unsigned long failed_noise_allocation_index = minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        require(!failed_noise_render_ok && failed_noise_allocation_size == 4096u &&
+                    failed_noise_allocation_index == metadata_noise_allocation_index + 1u,
+                id + ": metadata-noise allocation failure was not propagated");
+        const fs::path rendered_path = work / "built-in-palette.ppm";
+        write_file(rendered_path,
+                   std::string((const char*)rendered.data, rendered.size));
+        const PpmImage image = read_ppm(rendered_path);
+        const MetadataTile::Placement placement =
+            MetadataTile::compute_center_tile_placement(image.width, image.height);
+        require(placement.valid && tile.palette_count == 4u,
+                id + ": built-in palette metadata was not present");
+        const u32 tile_x = placement.x0 - placement.offset_x;
+        const u32 tile_y = placement.y0 - placement.offset_y;
+        bool found_chromatic_payload_color = false;
+        for (u32 y = 0u; y < image.height && !found_chromatic_payload_color; ++y) {
+            for (u32 x = 0u; x < image.width; ++x) {
+                if (x >= tile_x && x < tile_x + MetadataTile::TILE_SIDE &&
+                    y >= tile_y && y < tile_y + MetadataTile::TILE_SIDE) continue;
+                const usize pixel = ((usize)y * image.width + x) * 3u;
+                const u8 red = (u8)image.pixels[pixel];
+                const u8 green = (u8)image.pixels[pixel + 1u];
+                const u8 blue = (u8)image.pixels[pixel + 2u];
+                if ((red == 0u && green == 255u && blue == 255u) ||
+                    (red == 255u && green == 0u && blue == 255u) ||
+                    (red == 255u && green == 255u && blue == 0u)) {
+                    found_chromatic_payload_color = true;
+                    break;
+                }
+            }
+        }
+        require(found_chromatic_payload_color,
+                id + ": payload did not render with a built-in chromatic palette color");
+    }});
+    cases.push_back({"0944_custom_palette_padding_uses_brightest_color","Custom palette padding pixels use the brightest palette color",[](const fs::path&){
+        const std::string id = "0944_custom_palette_padding_uses_brightest_color";
+        ImageMappingConfig mapping;
+        const char palette_text[] = "Black Magenta Cyan White";
+        require(image_mapping_set_palette_text(mapping, palette_text,
+                                               sizeof(palette_text) - 1u, "test") &&
+                    image_mapping_build_custom_palette(mapping, "test") &&
+                    mapping.custom_palette_count == 4u,
+                id + ": could not build a custom palette");
+        makocode::EncoderContext encoder;
+        encoder.config.palette_size = mapping.custom_palette_count;
+        encoder.config.ecc_redundancy = 0.75;
+        const char payload[] = "custom palette tail pixels";
+        require(encoder.set_payload((const u8*)payload, sizeof(payload) - 1u) &&
+                    encoder.build() && encoder.ecc_info().palette_symbol_stream,
+                id + ": could not build a palette-symbol stream");
+        makocode::ByteBuffer frame;
+        u64 frame_bit_count = 0u;
+        require(build_frame_bits(encoder, frame, frame_bit_count),
+                id + ": could not build frame bits");
+        bool found_padding_pixel = false;
+        for (u32 width = 200u; width < 232u && !found_padding_pixel; ++width) {
+            const u32 height = 220u;
+            PageFooterConfig footer_config;
+            FooterLayout footer;
+            u32 data_height = height;
+            u64 bits_per_page = 0u, page_count = 0u;
+            if (!compute_page_layout(mapping, footer_config, frame_bit_count,
+                                     width, height, footer, data_height,
+                                     bits_per_page, page_count, &encoder.ecc_info(),
+                                     0.0, encoder.ecc_info().unknown_error_budget,
+                                     encoder.ecc_info().overlay_erasure_budget) ||
+                page_count != 1u) continue;
+            makocode::ByteBuffer rendered;
+            MetadataTile::Values tile;
+            MetadataTile::PayloadRankMapCache rank_cache;
+            if (!encode_page_to_ppm(mapping, frame, frame_bit_count, 0u,
+                                    width, height, 1u, bits_per_page,
+                                    &encoder.ecc_info(), 0.0, nullptr, 0u,
+                                    footer, rendered,
+                                    encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget,
+                                    true, &tile, &rank_cache, page_count)) continue;
+            const usize header_size = (usize)(std::string("P6\n") +
+                std::to_string(width) + " " + std::to_string(height) +
+                "\n255\n").size();
+            const u64* ranks = (const u64*)rank_cache.page_rank_map.data;
+            const u64 palette_dot_count = (bits_per_page / 32u) * 8u;
+            for (usize pixel = 0u; pixel < (usize)width * height; ++pixel) {
+                if (ranks[pixel] == U64_MAX_VALUE ||
+                    ranks[pixel] < palette_dot_count) continue;
+                const usize offset = header_size + pixel * 3u;
+                const PaletteColor& brightest = mapping.custom_palette[3u];
+                require(rendered.data[offset] == brightest.r &&
+                            rendered.data[offset + 1u] == brightest.g &&
+                            rendered.data[offset + 2u] == brightest.b,
+                        id + ": padding pixel did not use the brightest palette color");
+                found_padding_pixel = true;
+                break;
+            }
+        }
+        require(found_padding_pixel,
+                id + ": fixture did not produce a custom-palette padding pixel");
+    }});
+    cases.push_back({"0947_salted_rank_map_reserves_metadata_tile","Salted palette pages exclude the metadata tile from payload ranks",[](const fs::path&){
+        const std::string id = "0947_salted_rank_map_reserves_metadata_tile";
+        ImageMappingConfig mapping;
+        const u8 placement_salt[makocode::PALETTE_SYMBOL_PAGE_SALT_BYTES] = {
+            0x11u, 0x24u, 0x37u, 0x4Au, 0x5Du, 0x60u, 0x73u, 0x86u,
+            0x99u, 0xACu, 0xBFu, 0xC2u, 0xD5u, 0xE8u, 0xFBu, 0x0Eu};
+        mapping.symbol_placement_salt = placement_salt;
+        const u32 width = 180u, height = 180u;
+        makocode::EncoderContext encoder;
+        encoder.config.palette_size = 2u;
+        encoder.config.ecc_redundancy = 0.75;
+        const char payload[] = "salted metadata rank map";
+        require(encoder.set_payload((const u8*)payload, sizeof(payload) - 1u) &&
+                    encoder.build(),
+                id + ": could not build the test frame");
+        makocode::ByteBuffer frame;
+        u64 frame_bit_count = 0u;
+        require(build_frame_bits(encoder, frame, frame_bit_count),
+                id + ": could not build frame bits");
+        PageFooterConfig footer_config;
+        FooterLayout footer;
+        u32 data_height = 0u;
+        u64 bits_per_page = 0u, page_count = 0u;
+        require(compute_page_layout(mapping, footer_config, frame_bit_count,
+                                    width, height, footer, data_height,
+                                    bits_per_page, page_count, &encoder.ecc_info(), 0.0,
+                                    encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget) &&
+                    page_count == 1u,
+                id + ": could not lay out the salted palette page");
+        makocode::ByteBuffer rendered;
+        MetadataTile::Values tile;
+        MetadataTile::PayloadRankMapCache rank_cache;
+        require(encode_page_to_ppm(mapping, frame, frame_bit_count, 0u,
+                                   width, height, 1u, bits_per_page, &encoder.ecc_info(), 0.0,
+                                   nullptr, 0u, footer, rendered,
+                                   encoder.ecc_info().unknown_error_budget,
+                                   encoder.ecc_info().overlay_erasure_budget, true,
+                                   &tile, &rank_cache, page_count),
+                id + ": could not render the salted palette page");
+        const u64* ranks = (const u64*)rank_cache.page_rank_map.data;
+        require(ranks && rank_cache.page_rank_map.size ==
+                    (usize)width * data_height * sizeof(u64),
+                id + ": renderer did not publish the payload rank map");
+        const MetadataTile::Placement placement =
+            MetadataTile::compute_center_tile_placement(width, data_height);
+        makocode::ByteBuffer tile_bits, active_mask;
+        u8 guarded_mask[MetadataTile::TILE_SIDE * MetadataTile::TILE_SIDE] = {};
+        require(placement.valid && MetadataTile::build_tile_bits(tile, tile_bits, &active_mask) &&
+                    MetadataTile::build_active_guard_mask(active_mask.data, active_mask.size,
+                                                          guarded_mask, sizeof(guarded_mask)),
+                id + ": could not rebuild the metadata reservation mask");
+        u64 unguarded_tile_pixel = U64_MAX_VALUE;
+        const i64 tile_x0 = (i64)placement.x0 - placement.offset_x;
+        const i64 tile_y0 = (i64)placement.y0 - placement.offset_y;
+        for (u32 tile_y = 0u; tile_y < MetadataTile::TILE_SIDE &&
+                              unguarded_tile_pixel == U64_MAX_VALUE; ++tile_y) {
+            for (u32 tile_x = 0u; tile_x < MetadataTile::TILE_SIDE; ++tile_x) {
+                if (guarded_mask[(usize)tile_y * MetadataTile::TILE_SIDE + tile_x]) continue;
+                i64 page_x = tile_x0 + tile_x;
+                i64 page_y = tile_y0 + tile_y;
+                if (page_x < 0 || page_y < 0 || page_x >= width || page_y >= data_height) continue;
+                usize page_pixel = (usize)page_y * width + (usize)page_x;
+                if (ranks[page_pixel] == U64_MAX_VALUE) {
+                    unguarded_tile_pixel = page_pixel;
+                    break;
+                }
+            }
+        }
+        require(unguarded_tile_pixel != U64_MAX_VALUE,
+                id + ": no unguarded metadata-tile pixel was excluded from payload ranks");
+        makocode::PaletteSymbolProfile salt_profile;
+        const PaletteColor* salt_palette = 0;
+        u32 salt_palette_count = 0u;
+        makocode::ByteBuffer encoded_page_salt;
+        require(makocode::palette_symbol_profile(2u, salt_profile) &&
+                    salt_profile.palette_size == 2u &&
+                    salt_profile.field_order == 256u &&
+                    salt_profile.field_characteristic == 2u &&
+                    salt_profile.field_degree == 8u &&
+                    salt_profile.symbol_bits == 8u &&
+                    palette_for_mode(mapping.color_channels, salt_palette,
+                                     salt_palette_count) &&
+                    salt_palette_count == 2u &&
+                    makocode::palette_symbol_encode_page_salt(
+                        salt_profile, placement_salt, 1u, page_count,
+                        encoded_page_salt) &&
+                    encoded_page_salt.size ==
+                        (usize)makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS * 4u,
+                id + ": could not derive the expected page-salt symbols");
+        const std::string ppm_header = "P6\n180 180\n255\n";
+        for (u32 symbol = 0u;
+             symbol < makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS; ++symbol) {
+            u32 value = read_le_u32(encoded_page_salt.data + (usize)symbol * 4u);
+            u8 expected_dots[8] = {};
+            require(makocode::palette_symbol_to_dots(salt_profile, value,
+                                                     expected_dots),
+                    id + ": could not derive expected salt dots");
+            for (u32 dot = 0u; dot < 8u; ++dot) {
+                u64 expected_rank = (u64)symbol * 8u + dot;
+                usize page_pixel = 0u;
+                while (page_pixel < (usize)width * data_height &&
+                       ranks[page_pixel] != expected_rank) ++page_pixel;
+                require(page_pixel < (usize)width * data_height,
+                        id + ": rank map omitted an encoded page-salt dot");
+                const PaletteColor& expected_color = salt_palette[expected_dots[dot]];
+                usize rgb_offset = ppm_header.size() + page_pixel * 3u;
+                require(rendered.size >= rgb_offset + 3u &&
+                            rendered.data[rgb_offset] == expected_color.r &&
+                            rendered.data[rgb_offset + 1u] == expected_color.g &&
+                            rendered.data[rgb_offset + 2u] == expected_color.b,
+                        id + ": rendered page-salt dot differs from its encoded symbol");
+            }
+        }
+        u64 previous_palette_capacity_limit =
+            makocode_test_page_palette_capacity_limit;
+        makocode_test_page_palette_capacity_limit = 8u;
+        makocode::ByteBuffer overflow_output;
+        MetadataTile::Values overflow_tile;
+        MetadataTile::PayloadRankMapCache overflow_rank_cache;
+        bool overflow_rendered = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
+            &encoder.ecc_info(), 0.0, nullptr, 0u, footer, overflow_output,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true,
+            &overflow_tile, &overflow_rank_cache, page_count);
+        makocode_test_page_palette_capacity_limit =
+            previous_palette_capacity_limit;
+        require(!overflow_rendered && overflow_output.size == ppm_header.size(),
+                id + ": narrow usize page-palette capacity was not rejected");
     }});
     cases.push_back({"0258_frame_payload_rejects_null_data","Frame payload extraction rejects a null buffer even when empty",[](const fs::path&){
         const std::string id = "0258_frame_payload_rejects_null_data";
@@ -15931,7 +16468,7 @@ static std::vector<TestCase> build_cases() {
                 id + ": failed erasure-map append was not reported at its allocation site");
     }});
     cases.push_back({"0113_footer_features","Footer wrapping, page selection, over-barcode ECC, and page bounds",[](const fs::path&){footer_features_case();}});
-    cases.push_back({"0641_footer_over_barcode_paints_payload_text","Over-barcode footer glyphs are drawn on active payload pixels",[](const fs::path&){
+    cases.push_back({"0641_footer_over_barcode_paints_payload_text","Over-barcode footer glyphs are drawn on active payload pixels",[](const fs::path& work){
         const std::string id = "0641_footer_over_barcode_paints_payload_text";
         ImageMappingConfig mapping;
         makocode::EncoderContext encoder;
@@ -16040,6 +16577,12 @@ static std::vector<TestCase> build_cases() {
                 id + ": metadata noise allocation counts were marker-free=" +
                     std::to_string(marker_free_noise_buffer_allocations) +
                     ", metadata=" + std::to_string(metadata_noise_buffer_allocations));
+        require(metadata_tile.page_index == 1u &&
+                    metadata_tile.page_width_pixels == width &&
+                    metadata_tile.page_height_pixels == height &&
+                    metadata_tile.page_bits == frame_bit_count &&
+                    metadata_tile.palette_count == 2u,
+                id + ": metadata tile output did not preserve the rendered page values");
         require(!metadata_allocations.empty() &&
                     metadata_allocations.back() == noise_buffer_capacity,
                 id + ": metadata noise buffer was not the final render allocation");
@@ -16083,19 +16626,39 @@ static std::vector<TestCase> build_cases() {
         minify_allocation_failure_size = 0ul;
         minify_allocation_failure_at = (unsigned long)rank_map_allocation_index + 1ul;
         makocode::ByteBuffer failed_rank_map_render;
+        const fs::path rank_map_failure_diagnostics =
+            work / "rank-map-allocation-failure.err";
+        int saved_rank_map_stderr = dup(STDERR_FILENO);
+        int rank_map_diagnostic_fd = open(rank_map_failure_diagnostics.c_str(),
+                                          O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_rank_map_stderr >= 0 && rank_map_diagnostic_fd >= 0,
+                id + ": could not prepare rank-map diagnostic capture");
+        require(dup2(rank_map_diagnostic_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect rank-map diagnostics");
+        close(rank_map_diagnostic_fd);
+        bool previous_rank_map_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = false;
         bool rank_map_allocation_ok = encode_page_to_ppm(
             mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
             &encoder.ecc_info(), 0.0, footer_text, sizeof(footer_text) - 1u,
             footer, failed_rank_map_render, encoder.ecc_info().unknown_error_budget,
             encoder.ecc_info().overlay_erasure_budget, false, nullptr, nullptr,
             page_count);
+        makocode_test_quiet_stderr = previous_rank_map_quiet;
+        std::fflush(stderr);
+        int restore_rank_map_stderr = dup2(saved_rank_map_stderr, STDERR_FILENO);
+        close(saved_rank_map_stderr);
+        std::string rank_map_failure_error = read_file(rank_map_failure_diagnostics);
         unsigned long failed_rank_map_allocation_size = minify_allocation_failure_size;
         unsigned long failed_rank_map_allocation_index = minify_allocation_count;
         minify_allocation_failure_at = 0ul;
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
         g_encode_metadata_disabled = previous_metadata_disabled;
-        require(!rank_map_allocation_ok &&
+        require(restore_rank_map_stderr >= 0 &&
+                    rank_map_failure_error ==
+                        "encode_page_to_ppm: failed to build payload rank map\n" &&
+                    !rank_map_allocation_ok &&
                     failed_rank_map_allocation_size == rank_map_allocation_capacity &&
                     failed_rank_map_allocation_index == rank_map_allocation_index + 1u,
                 id + ": payload rank-map allocation failure did not abort rendering");
@@ -16138,7 +16701,9 @@ static std::vector<TestCase> build_cases() {
                     failed_payload_skip_mask_allocation_size ==
                         payload_skip_mask_capacity &&
                     failed_payload_skip_mask_allocation_index ==
-                        payload_skip_mask_allocation_index + 1u,
+                        payload_skip_mask_allocation_index + 1u &&
+                    failed_payload_skip_mask_render.size ==
+                        sizeof("P6\n180 180\n255\n") - 1u,
                 id + ": payload-skip-mask allocation failure did not abort rendering");
         const std::string ppm_header = "P6\n180 180\n255\n";
         require(with_footer.size == ppm_header.size() + (usize)width * height * 3u &&
@@ -16193,6 +16758,124 @@ static std::vector<TestCase> build_cases() {
         }
         require(found_painted_payload_text,
                 id + ": footer glyph was not painted over an active, unreserved payload pixel");
+        std::vector<usize> payload_rank_positions((usize)width * data_height,
+                                                   (usize)USIZE_MAX_VALUE);
+        for (u64 pixel = 0u; pixel < (u64)width * data_height; ++pixel) {
+            u64 rank = ranks[(usize)pixel];
+            if (rank < payload_rank_positions.size()) {
+                payload_rank_positions[(usize)rank] = (usize)pixel;
+            }
+        }
+        const u32 overlay_text_height = footer.glyph_height_pixels * footer.line_count;
+        FooterLayout top_row_footer = footer;
+        top_row_footer.text_top_row = 0u;
+        u64 short_segment_bits = 0u;
+        u64 short_segment_active_rows = 0u;
+        usize short_segment_text_pixel = (usize)USIZE_MAX_VALUE;
+        for (u64 candidate_bits = 32u;
+             candidate_bits <= frame_bit_count &&
+                 candidate_bits <= (u64)width * data_height * 4u;
+             candidate_bits += 32u) {
+            u64 active_pixels = candidate_bits / 4u;
+            if (!active_pixels || active_pixels > payload_rank_positions.size()) continue;
+            usize last_active_pixel = payload_rank_positions[(usize)(active_pixels - 1u)];
+            if (last_active_pixel == (usize)USIZE_MAX_VALUE) continue;
+            u64 active_rows = (u64)(last_active_pixel / width) + 1u;
+            if (active_rows > overlay_text_height) continue;
+            for (u32 column = 0u; column < width; ++column) {
+                usize pixel = (usize)column;
+                if (footer_is_text_pixel(footer_text, sizeof(footer_text) - 1u,
+                                         top_row_footer, column, 0u) &&
+                    ranks[pixel] < active_pixels && fiducial_mask.data[pixel] == 0u) {
+                    short_segment_bits = candidate_bits;
+                    short_segment_active_rows = active_rows;
+                    short_segment_text_pixel = pixel;
+                    break;
+                }
+            }
+            if (short_segment_bits) break;
+        }
+        require(short_segment_bits && short_segment_active_rows <= overlay_text_height &&
+                    short_segment_text_pixel != (usize)USIZE_MAX_VALUE,
+                id + ": no short segment places active payload under the top glyph row");
+        u64 short_segment_page_count =
+            (frame_bit_count + short_segment_bits - 1u) / short_segment_bits;
+        bool short_with_footer_ok = false;
+        bool short_without_footer_ok = false;
+        makocode::ByteBuffer short_with_footer, short_without_footer;
+        previous_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = true;
+        short_with_footer_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            short_segment_bits, &encoder.ecc_info(), 0.0,
+            footer_text, sizeof(footer_text) - 1u, footer, short_with_footer,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr,
+            nullptr, short_segment_page_count);
+        short_without_footer_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            short_segment_bits, &encoder.ecc_info(), 0.0,
+            nullptr, 0u, footer, short_without_footer,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr,
+            nullptr, short_segment_page_count);
+        g_encode_metadata_disabled = previous_metadata_disabled;
+        require(short_with_footer_ok && short_without_footer_ok,
+                id + ": could not render the short over-barcode segment");
+        usize short_text_offset = ppm_header.size() + short_segment_text_pixel * 3u;
+        require(memcmp(short_with_footer.data + short_text_offset,
+                       expected_text_rgb, 3u) == 0 &&
+                    memcmp(short_without_footer.data + short_text_offset,
+                           expected_payload_rgb, 3u) == 0,
+                id + ": short-segment footer text did not start at page row zero");
+        const char zero_activity_palette_text[] = "#000000 #FFFFFF";
+        ImageMappingConfig zero_activity_mapping;
+        require(image_mapping_set_palette_text(
+                    zero_activity_mapping, zero_activity_palette_text,
+                    sizeof(zero_activity_palette_text) - 1u, "test") &&
+                    image_mapping_build_custom_palette(zero_activity_mapping, "test"),
+                id + ": could not build the zero-activity contrast palette");
+        zero_activity_mapping.scatter_payload = true;
+        zero_activity_mapping.symbol_placement_seed = 1u;
+        makocode::ByteBuffer zero_activity_with_footer,
+            zero_activity_without_footer;
+        MetadataTile::PayloadRankMapCache zero_activity_rank_cache;
+        previous_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = true;
+        makocode_test_footer_text_top_row = 0xFFFFFFFFu;
+        bool zero_activity_with_footer_ok = encode_page_to_ppm(
+            zero_activity_mapping, frame, frame_bit_count, frame_bit_count,
+            width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, footer_text,
+            sizeof(footer_text) - 1u, footer, zero_activity_with_footer,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr,
+            &zero_activity_rank_cache, 2u);
+        bool zero_activity_without_footer_ok = encode_page_to_ppm(
+            zero_activity_mapping, frame, frame_bit_count, frame_bit_count,
+            width, height, 1u,
+            bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u, footer,
+            zero_activity_without_footer,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr, nullptr,
+            2u);
+        g_encode_metadata_disabled = previous_metadata_disabled;
+        require(zero_activity_with_footer_ok && zero_activity_without_footer_ok,
+                id + ": could not render an inactive trailing over-barcode page");
+        require(makocode_test_footer_text_top_row == 0u,
+                id + ": zero-activity page did not retain the row-zero footer layout");
+        const u64* zero_activity_ranks =
+            (const u64*)zero_activity_rank_cache.page_rank_map.data;
+        usize zero_activity_rank_zero_pixel = (usize)USIZE_MAX_VALUE;
+        for (u64 pixel = 0u; pixel < (u64)width * data_height; ++pixel) {
+            if (zero_activity_ranks[(usize)pixel] == 0u) {
+                zero_activity_rank_zero_pixel = (usize)pixel;
+                break;
+            }
+        }
+        require(zero_activity_rank_zero_pixel != (usize)USIZE_MAX_VALUE &&
+                    zero_activity_rank_zero_pixel / width > overlay_text_height,
+                id + ": zero-activity rank-zero pixel is not below the footer height");
         makocode::ByteBuffer tile_with_footer, tile_without_footer;
         MetadataTile::Values tile_overlay_values;
         MetadataTile::PayloadRankMapCache tile_rank_cache;
@@ -16230,6 +16913,29 @@ static std::vector<TestCase> build_cases() {
         const u64* tile_ranks = (const u64*)tile_rank_cache.page_rank_map.data;
         require(tile_ranks != nullptr,
                 id + ": metadata-tile payload rank map is empty");
+        bool found_reserved_tile_rank = false;
+        bool found_unreserved_tile_rank = false;
+        for (u32 tile_y = 0u; tile_y < MetadataTile::TILE_SIDE; ++tile_y) {
+            for (u32 tile_x = 0u; tile_x < MetadataTile::TILE_SIDE; ++tile_x) {
+                usize local = (usize)tile_y * MetadataTile::TILE_SIDE + tile_x;
+                i64 page_x = (i64)tile_placement.x0 + tile_x - tile_placement.offset_x;
+                i64 page_y = (i64)tile_placement.y0 + tile_y - tile_placement.offset_y;
+                if (page_x < 0 || page_y < 0 || page_x >= width || page_y >= height) continue;
+                usize page_pixel = (usize)page_y * width + (usize)page_x;
+                if (guarded_tile_mask[local]) {
+                    require(tile_ranks[page_pixel] == U64_MAX_VALUE,
+                            id + ": metadata-tile overwrite pixel received a payload rank");
+                    found_reserved_tile_rank = true;
+                } else if (fiducial_mask.data[page_pixel] == 0u &&
+                           tile_ranks[page_pixel] != U64_MAX_VALUE) {
+                    found_unreserved_tile_rank = true;
+                }
+            }
+        }
+        require(found_reserved_tile_rank,
+                id + ": fixture has no in-bounds metadata-tile overwrite pixel");
+        require(found_unreserved_tile_rank,
+                id + ": fixture has no in-bounds unreserved metadata-tile payload pixel");
         for (u64 pixel = 0u; pixel < total_tile_pixels; ++pixel) {
             if (tile_ranks[(usize)pixel] < total_tile_pixels) {
                 rank_positions[(usize)tile_ranks[(usize)pixel]] = (usize)pixel;
@@ -16362,6 +17068,61 @@ static std::vector<TestCase> build_cases() {
         }
         require(found_footer_text_pixel,
                 id + ": normal footer glyph has no rendered text pixel");
+        bool found_partial_metadata_tile = false;
+        for (u32 extent = 1u;
+             extent < MetadataTile::TILE_SIDE && !found_partial_metadata_tile;
+             ++extent) {
+            FooterLayout partial_footer;
+            partial_footer.data_height_pixels = extent;
+            MetadataTile::Values partial_values;
+            makocode::ByteBuffer partial_tile_bits, partial_tile_mask;
+            PaletteColor partial_tile_light = {255u, 255u, 255u};
+            PaletteColor partial_tile_dark = {0u, 0u, 0u};
+            if (!build_page_metadata_tile(
+                    mapping, frame_bit_count, 1u, extent, extent, extent,
+                    &encoder.ecc_info(), 0.0,
+                    encoder.ecc_info().unknown_error_budget,
+                    encoder.ecc_info().overlay_erasure_budget,
+                    partial_values, partial_tile_bits, partial_tile_mask,
+                    partial_tile_light, partial_tile_dark)) continue;
+            u8 partial_guard_mask[MetadataTile::TILE_SIDE * MetadataTile::TILE_SIDE];
+            if (!MetadataTile::build_active_guard_mask(
+                    partial_tile_mask.data, partial_tile_mask.size,
+                    partial_guard_mask, sizeof(partial_guard_mask))) continue;
+            MetadataTile::Placement partial_placement =
+                MetadataTile::compute_center_tile_placement(extent, extent);
+            bool projects_past_page = false;
+            for (u32 tile_y = 0u; tile_y < MetadataTile::TILE_SIDE; ++tile_y) {
+                for (u32 tile_x = 0u; tile_x < MetadataTile::TILE_SIDE; ++tile_x) {
+                    usize local = (usize)tile_y * MetadataTile::TILE_SIDE + tile_x;
+                    if (!partial_guard_mask[local]) continue;
+                    i64 page_x = (i64)partial_placement.x0 + tile_x -
+                                 partial_placement.offset_x;
+                    i64 page_y = (i64)partial_placement.y0 + tile_y -
+                                 partial_placement.offset_y;
+                    if (page_x < 0 || page_y < 0 || page_x >= extent ||
+                        page_y >= extent) {
+                        projects_past_page = true;
+                        break;
+                    }
+                }
+                if (projects_past_page) break;
+            }
+            if (!projects_past_page) continue;
+            makocode::ByteBuffer partial_render;
+            bool partial_render_ok = encode_page_to_ppm(
+                mapping, frame, frame_bit_count, 0u, extent, extent, 1u,
+                bits_per_page, &encoder.ecc_info(), 0.0, nullptr, 0u,
+                partial_footer, partial_render,
+                encoder.ecc_info().unknown_error_budget,
+                encoder.ecc_info().overlay_erasure_budget, true, nullptr,
+                nullptr, page_count);
+            require(!partial_render_ok,
+                    id + ": renderer accepted metadata overwrite cells outside the page");
+            found_partial_metadata_tile = true;
+        }
+        require(found_partial_metadata_tile,
+                id + ": no partial metadata tile projected active cells out of bounds");
     }});
     cases.push_back({"0103_rs_erasures","RS erasure decoder enforces mixed correction boundaries",[](const fs::path&){rs_erasures_case();}});
     cases.push_back({"0104_canonical_tile","Canonical center tile reserves ECC and page capacity",[](const fs::path&){canonical_tile_case();}});
@@ -16819,6 +17580,8 @@ static std::vector<TestCase> build_cases() {
         u32 baseline_width = width;
         require(baseline && baseline_width >= MetadataTile::TILE_MARKER_WIDTH,
                 "0604: baseline fit did not accept a valid width");
+        require(metadata_tile_build_call_count > 0u,
+                "0604: successful fit did not build a metadata tile");
         metadata_tile_build_call_count = 0u;
         metadata_tile_fit_candidate_failures = 0u;
         makocode_test_fail_fit_metadata_tile_build = true;
@@ -16854,8 +17617,19 @@ static std::vector<TestCase> build_cases() {
         FooterLayout layout;
         u32 data_height = 0u;
         u64 bits_per_page = 0u, page_count = 0u;
+        FooterLayout baseline_layout;
+        u32 baseline_data_height = 0u;
+        u64 baseline_bits_per_page = 0u, baseline_page_count = 0u;
         bool old_metadata_disabled = g_encode_metadata_disabled;
         g_encode_metadata_disabled = false;
+        require(compute_page_layout(mapping, footer, (u64)encoded.size * 8u,
+                                    80u, 80u, baseline_layout,
+                                    baseline_data_height, baseline_bits_per_page,
+                                    baseline_page_count, &summary, 0.0,
+                                    summary.unknown_error_budget,
+                                    summary.overlay_erasure_budget) &&
+                    baseline_page_count > 1u,
+                "0605: fixture did not successfully lay out multiple metadata pages");
         makocode_test_later_page_metadata_tile_failures = 0u;
         makocode_test_fail_later_page_metadata_tile_build = true;
         bool ok = compute_page_layout(mapping, footer, (u64)encoded.size * 8u,
@@ -16869,6 +17643,23 @@ static std::vector<TestCase> build_cases() {
         makocode_test_later_page_metadata_tile_failures = 0u;
         require(failures > 0u && !ok,
                 "0605: page layout accepted a failed later-page metadata tile");
+        makocode_test_later_page_metadata_tile_failures = 0u;
+        makocode_test_fail_later_page_metadata_tile_build = true;
+        makocode::ByteBuffer failed_render;
+        bool render_ok = encode_page_to_ppm(
+            mapping, encoded, (u64)encoded.size * 8u, baseline_bits_per_page,
+            80u, 80u, 2u, baseline_bits_per_page, &summary, 0.0,
+            nullptr, 0u, baseline_layout, failed_render,
+            summary.unknown_error_budget, summary.overlay_erasure_budget,
+            true, nullptr, nullptr, baseline_page_count);
+        makocode_test_fail_later_page_metadata_tile_build = false;
+        unsigned int render_failures = makocode_test_later_page_metadata_tile_failures;
+        makocode_test_later_page_metadata_tile_failures = 0u;
+        const std::string ppm_header = "P6\n80 80\n255\n";
+        require(render_failures > 0u && !render_ok &&
+                    failed_render.size == ppm_header.size() &&
+                    memcmp(failed_render.data, ppm_header.data(), ppm_header.size()) == 0,
+                "0605: renderer accepted a failed later-page metadata tile build");
     }});
     cases.push_back({"0606_center_tile_rejects_zero_dimensions","Center tile placement rejects zero dimensions",[](const fs::path&){
         MetadataTile::Placement missing_width =
@@ -17254,6 +18045,26 @@ static std::vector<TestCase> build_cases() {
                     visit.calls == 1u && visit.valid_entry,
                 id + ": aligned archive payload did not round trip through the parser");
     }});
+    cases.push_back({"0929_archive_file_payload_preserves_high_bit","Archive parsing preserves the high bit of file payload bytes",[](const fs::path&){
+        const std::string id = "0929_archive_file_payload_preserves_high_bit";
+        const u8 contents[] = {0xD2u};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "high-bit.bin", contents, sizeof(contents)) &&
+                    archive_finalize(archive),
+                id + ": archive setup failed");
+        bool valid_entry = false;
+        auto callback = [](u8 type, const char* path, usize path_length,
+                           const u8* data, usize file_size, u64, void* context) -> bool {
+            *(bool*)context = type == 0u && path_length == sizeof("high-bit.bin") - 1u &&
+                              std::memcmp(path, "high-bit.bin", path_length) == 0 &&
+                              data && file_size == 1u && data[0] == 0xD2u;
+            return true;
+        };
+        require(archive_parse(archive.buffer, callback, &valid_entry, (u64*)0) &&
+                    valid_entry,
+                id + ": parser did not preserve the high payload bit");
+    }});
     cases.push_back({"0923_archive_finalize_copy_writer_allocation_failure","Archive finalization reports allocation failure while copying entry bits",[](const fs::path&){
         const std::string id = "0923_archive_finalize_copy_writer_allocation_failure";
         u8 contents[80];
@@ -17568,8 +18379,15 @@ static std::vector<TestCase> build_cases() {
                 "0626: null base directory changed the relative path");
     }});
     cases.push_back({"0490_parent_path_without_directory","Parent preparation succeeds when a filename has no parent",[](const fs::path&){
-        require(ensure_parent_directories("payload.bin"),
-                "0490: separator-free filename was rejected");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 1ul;
+        bool prepared = ensure_parent_directories("payload.bin");
+        unsigned long failed_allocation_size = minify_allocation_failure_size;
+        unsigned long allocation_count = minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        require(prepared && failed_allocation_size == 0ul && allocation_count == 0ul,
+                "0490: separator-free filename was rejected or allocated a parent path");
     }});
     cases.push_back({"0491_parent_path_recognizes_backslash_separator","Parent preparation recognizes backslash separators",[](const fs::path&){
         minify_allocation_count = 0ul;
@@ -17707,6 +18525,19 @@ static std::vector<TestCase> build_cases() {
         require(archive_parse(archive, callback, &visit, (u64*)0) &&
                     visit.calls == 1u && visit.valid_entry,
                 "0921: parser did not report the empty raw stream correctly");
+        bool rejection_callback_called = false;
+        auto rejection_callback = [](u8 entry_type, const char* path,
+                                     usize path_length, const u8* data,
+                                     usize length, u64, void* context) -> bool {
+            *(bool*)context = entry_type == 2u && path == (const char*)0 &&
+                              path_length == 0u && data == (const u8*)0 &&
+                              length == 0u;
+            return false;
+        };
+        require(!archive_parse(archive, rejection_callback,
+                               &rejection_callback_called, (u64*)0) &&
+                    rejection_callback_called,
+                "0921: empty raw stream ignored callback rejection");
         require(archive_is_well_formed(archive),
                 "0921: valid empty raw stream was rejected without a callback");
     }});
@@ -17778,8 +18609,20 @@ static std::vector<TestCase> build_cases() {
             *(bool*)context = true;
             return false;
         };
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 100ul;
+        watch_platform_allocation_at = 2ul;
+        watch_platform_free_count = 0ul;
+        watch_platform_free_pointer = nullptr;
         require(!archive_parse(archive, callback, &callback_called, (u64*)0),
                 "0494: archive parser ignored an entry callback failure");
+        unsigned long payload_buffer_free_count = watch_platform_free_count;
+        bool payload_buffer_released = watch_platform_free_pointer == nullptr;
+        minify_allocation_failure_at = 0ul;
+        watch_platform_allocation_at = 0ul;
+        watch_platform_free_pointer = nullptr;
+        require(payload_buffer_free_count == 1ul && payload_buffer_released,
+                "0494: callback failure did not release the temporary file payload buffer");
         require(callback_called,
                 "0494: archive parser did not invoke the entry callback");
         ArchiveBuildContext directory_archive;
@@ -20021,25 +20864,41 @@ static std::vector<TestCase> build_cases() {
         fs::create_directories(long_directory);
         const fs::path original_directory = fs::current_path();
         fs::current_path(long_directory);
+        makocode_test_last_realpath_result = nullptr;
+        makocode_test_realpath_free_count = 0ul;
         makocode::ByteBuffer output;
         const bool normalized = normalize_store_path(".", output);
         const bool matches = output.size == basename.size() &&
             std::memcmp(output.data, basename.data(), basename.size()) == 0;
+        char* unresolved_realpath = makocode_test_last_realpath_result;
+        const unsigned long realpath_free_count = makocode_test_realpath_free_count;
+        makocode_test_last_realpath_result = nullptr;
+        if (realpath_free_count == 0ul) std::free(unresolved_realpath);
         fs::current_path(original_directory);
         require(normalized && matches,
                 "0638: long current-directory basename did not normalize");
+        require(realpath_free_count == 1ul,
+                "0638: resolved fallback path was not freed after successful normalization");
     }});
     cases.push_back({"0634_normalize_store_path_fallback_output_allocation_failure","Store path normalization reports fallback basename allocation failure",[](const fs::path&){
         makocode::ByteBuffer output;
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
         minify_allocation_failure_at = 2ul;
+        makocode_test_last_realpath_result = nullptr;
+        makocode_test_realpath_free_count = 0ul;
         bool normalized = normalize_store_path(".", output);
         unsigned long failed_allocation_size = minify_allocation_failure_size;
         unsigned long allocation_count = minify_allocation_count;
         minify_allocation_failure_at = 0ul;
+        char* unresolved_realpath = makocode_test_last_realpath_result;
+        unsigned long realpath_free_count = makocode_test_realpath_free_count;
+        makocode_test_last_realpath_result = nullptr;
+        if (realpath_free_count == 0ul) std::free(unresolved_realpath);
         require(failed_allocation_size != 0ul && allocation_count == 2ul,
                 "0634: fallback basename output allocation did not fail");
+        require(realpath_free_count == 1ul,
+                "0634: resolved fallback path was not freed after output allocation failed");
         require(!normalized && output.data == (u8*)0 && output.size == 0u,
                 "0634: path normalization retained a result after fallback output allocation failed");
     }});
@@ -24923,6 +25782,7 @@ int main(int argc, char** argv) {
                        test.id == "0485_archive_symlink_buffer_allocation_failure" ||
                        test.id == "0487_join_output_path_accounts_for_base_length" ||
                        test.id == "0491_parent_path_recognizes_backslash_separator" ||
+                       test.id == "0494_archive_entry_callback_failure" ||
                        test.id == "0495_archive_file_buffer_allocation_failure" ||
                        test.id == "0498_archive_path_buffer_allocation_failure" ||
                        test.id == "0890_archive_raw_stream_allocation_failure" ||
@@ -24936,6 +25796,7 @@ int main(int argc, char** argv) {
                        test.id == "0319_uniform_region_excludes_metadata_header" ||
                        test.id == "0114_decode_blob_erasures" ||
                        test.id == "0129_palette_symbol_codec" ||
+                       test.id == "0943_builtin_palette_stream_renders" ||
                        test.id == "0160_directory_creation_race" ||
                        test.id == "0431_match_finder_reuses_hash_allocation" ||
                        test.id == "0461_palette_selector_rejects_biased_random_values" ||
@@ -24943,7 +25804,8 @@ int main(int argc, char** argv) {
                        test.id == "0449_ppm_loader_rejects_empty_file" ||
                        test.id == "0450_ppm_loader_grows_file_buffer" ||
                        test.id == "0451_ppm_loader_closes_file_on_initial_allocation_failure" ||
-                       test.id == "0641_footer_over_barcode_paints_payload_text") {
+                       test.id == "0641_footer_over_barcode_paints_payload_text" ||
+                       test.id == "0947_salted_rank_map_reserves_metadata_tile") {
                 isolated_cases.push_back(&test);
             } else {
                 parallel_cases.push_back(test);
