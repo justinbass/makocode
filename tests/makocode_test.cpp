@@ -7643,6 +7643,17 @@ static std::vector<TestCase> build_cases() {
         require(result.err.find("unknown option") == std::string::npos,
                 "0206: invalid page height was not reported as a parse failure");
     }});
+    cases.push_back({"0934_cli_rejects_malformed_page_height","Page-height parser rejects a non-integer value",[](const fs::path&){
+        char option[] = "--page-height=256px";
+        char* args[] = {option};
+        int arg_index = 0;
+        bool handled = false;
+        ImageMappingConfig mapping;
+        require(!process_image_mapping_option(1, args, &arg_index, mapping, "encode", &handled),
+                "0934: parser accepted a malformed page height");
+        require(arg_index == 0 && !handled && !mapping.page_height_set,
+                "0934: rejected malformed page height changed parser state");
+    }});
     cases.push_back({"0221_cli_rejects_page_height_above_u32","Page-height parser rejects values that do not fit its stored type",[](const fs::path&){
         char option[] = "--page-height=4294967296";
         char* args[] = {option};
@@ -8542,6 +8553,21 @@ static std::vector<TestCase> build_cases() {
                 id + ": page rendering accepted an unaligned field-symbol segment length");
         require(metadata_tile_build_call_count == 0u,
                 id + ": metadata construction began before segment-length rejection");
+        const u64 unaligned_page_capacity_bits = bits_per_page - 1u;
+        require(frame_bit_count < unaligned_page_capacity_bits,
+                id + ": fixture cannot isolate a misaligned page capacity");
+        metadata_tile_build_call_count = 0u;
+        bool unaligned_capacity_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u,
+            unaligned_page_capacity_bits, &encoder.ecc_info(), 0.0,
+            nullptr, 0u, footer, rendered,
+            encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, true, &tile,
+            nullptr, page_count);
+        require(!unaligned_capacity_ok,
+                id + ": page rendering accepted an unaligned field-symbol page capacity");
+        require(metadata_tile_build_call_count == 0u,
+                id + ": metadata construction began before capacity-alignment rejection");
     }});
     cases.push_back({"0228_render_rejects_missing_field_symbol_storage","Page rendering rejects a nonempty field-symbol stream without backing storage",[](const fs::path&){
         const std::string id = "0228_render_rejects_missing_field_symbol_storage";
@@ -9051,7 +9077,7 @@ static std::vector<TestCase> build_cases() {
                      }});
     cases.push_back({"0653_render_rejects_invalid_symbol_palette_profile",
                      "Palette-symbol rendering rejects an unsupported builtin color mode",
-                     [](const fs::path&) {
+                     [](const fs::path& work) {
                          const std::string id =
                              "0653_render_rejects_invalid_symbol_palette_profile";
                          ImageMappingConfig mapping;
@@ -9067,14 +9093,38 @@ static std::vector<TestCase> build_cases() {
                          footer.data_height_pixels = 64u;
                          MetadataTile::Values tile;
                          metadata_tile_build_call_count = 0u;
+                         fs::path diagnostic_path = work / "invalid_profile.err";
+                         int saved_stderr = dup(STDERR_FILENO);
+                         int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                  O_WRONLY | O_CREAT | O_TRUNC,
+                                                  0600);
+                         require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                 id + ": could not prepare profile diagnostic capture");
+                         bool was_quiet = makocode_test_quiet_stderr;
+                         makocode_test_quiet_stderr = false;
+                         require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                 id + ": could not redirect profile diagnostic");
+                         close(diagnostic_fd);
                          bool encoded = encode_page_to_ppm(
                              mapping, frame, 32u, 0u, 64u, 64u, 0u, 32u,
                              &summary, 0.0, nullptr, 0u, footer, rendered,
                              0u, 0u, false, &tile, nullptr, 1u);
+                         std::fflush(stderr);
+                         makocode_test_quiet_stderr = was_quiet;
+                         int restore_stderr_status =
+                             dup2(saved_stderr, STDERR_FILENO);
+                         close(saved_stderr);
+                         require(restore_stderr_status >= 0,
+                                 id + ": could not restore profile diagnostics");
                          u32 metadata_build_calls = metadata_tile_build_call_count;
                          metadata_tile_build_call_count = 0u;
                          require(!encoded,
                                  id + ": renderer accepted an invalid symbol palette profile");
+                         std::string diagnostic = read_file(diagnostic_path);
+                         require(diagnostic.find(
+                                     "encode_page_to_ppm: invalid field-symbol dot value") ==
+                                     std::string::npos,
+                                 id + ": invalid profile reached field-symbol conversion");
                          require(metadata_build_calls == 0u,
                                  id + ": renderer skipped invalid-profile rejection and built metadata");
                      }});
@@ -12337,7 +12387,7 @@ static std::vector<TestCase> build_cases() {
     cases.push_back({"0944_custom_palette_padding_uses_brightest_color","Custom palette padding pixels use the brightest palette color",[](const fs::path&){
         const std::string id = "0944_custom_palette_padding_uses_brightest_color";
         ImageMappingConfig mapping;
-        const char palette_text[] = "Black Magenta Cyan White";
+        const char palette_text[] = "Black White Magenta Cyan";
         require(image_mapping_set_palette_text(mapping, palette_text,
                                                sizeof(palette_text) - 1u, "test") &&
                     image_mapping_build_custom_palette(mapping, "test") &&
@@ -12386,7 +12436,7 @@ static std::vector<TestCase> build_cases() {
                 if (ranks[pixel] == U64_MAX_VALUE ||
                     ranks[pixel] < palette_dot_count) continue;
                 const usize offset = header_size + pixel * 3u;
-                const PaletteColor& brightest = mapping.custom_palette[3u];
+                const PaletteColor& brightest = mapping.custom_palette[1u];
                 require(rendered.data[offset] == brightest.r &&
                             rendered.data[offset + 1u] == brightest.g &&
                             rendered.data[offset + 2u] == brightest.b,
@@ -20128,6 +20178,35 @@ static std::vector<TestCase> build_cases() {
                     visited_paths.size() == 1u && visited_paths[0] == "a",
                 "0628: strict parsing accepted a truncated compact file-size header");
     }});
+    cases.push_back({"0933_archive_partial_rejects_first_truncated_file_size_header","Partial archive parsing rejects a truncated file-size header before any entry is emitted",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        const char path[] = "abcdefgh";
+        require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, sizeof(path) - 1u),
+                "0933: archive setup failed");
+        for (usize i = 0u; i < sizeof(path) - 1u; ++i) {
+            require(archive_bits.write_bits((u8)path[i], 8u),
+                    "0933: path encoding failed");
+        }
+        require(archive_bits.write_bit(0u) &&
+                    (archive_bits.bit_size() & 7u) == 0u,
+                "0933: compact file-size header did not end at a byte boundary");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "0933: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        usize visited_entries = 0u;
+        auto callback = [](u8, const char*, usize, const u8*, usize,
+                           u64, void* context) -> bool {
+            ++*(usize*)context;
+            return true;
+        };
+        require(!archive_parse(archive, callback, &visited_entries,
+                               (u64*)0, true) && visited_entries == 0u,
+                "0933: partial parsing accepted a truncated first file-size header");
+    }});
     cases.push_back({"0163_archive_partial_truncated_path","Partial archive parsing retains earlier entries when a path is truncated",[](const fs::path&){
         makocode::BitWriter archive_bits;
         require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
@@ -20519,7 +20598,17 @@ static std::vector<TestCase> build_cases() {
         require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
                 "0172: could not redirect failed-read diagnostic");
         ::close(diagnostic_fd);
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int descriptors_after = count_open_descriptors();
         int restore_stderr_status = ::dup2(saved_stderr, STDERR_FILENO);
         ::close(saved_stderr);
         makocode_test_quiet_stderr = was_quiet;
@@ -20529,6 +20618,8 @@ static std::vector<TestCase> build_cases() {
                 "0172: could not restore stderr after failed-read diagnostic");
         require(!collected,
                 "0172: archive collection accepted a regular file that could not be opened");
+        require(descriptors_after == descriptors_before,
+                "0172: failed file read leaked the directory descriptor");
         require(read_file(diagnostics) ==
                     "encode: failed to read " + unreadable.string() + "\n",
                 "0172: failed-read diagnostic was missing or incorrect");
@@ -20629,15 +20720,27 @@ static std::vector<TestCase> build_cases() {
         require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
                 "0174: could not redirect archive collection diagnostics");
         ::close(diagnostic_fd);
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         bool was_quiet = makocode_test_quiet_stderr;
         makocode_test_quiet_stderr = false;
         bool collected = archive_collect_directory(input.c_str(), "input", archive);
+        int descriptors_after = count_open_descriptors();
         makocode_test_quiet_stderr = was_quiet;
         int restore_status = ::dup2(saved_stderr, STDERR_FILENO);
         ::close(saved_stderr);
         require(restore_status >= 0, "0174: could not restore stderr");
         require(!collected,
                 "0174: archive collection accepted a dangling symlink");
+        require(descriptors_after == descriptors_before,
+                "0174: child stat failure leaked the directory descriptor");
         require(read_file(diagnostics) ==
                     "encode: unable to stat " + dangling.string() + "\n",
                 "0174: archive collection did not report the dangling symlink path");
@@ -25764,6 +25867,7 @@ int main(int argc, char** argv) {
                        test.id == "0599_decode_recovers_unmasked_payload_after_container_candidate" ||
                        test.id == "0604_fit_dimensions_rejects_metadata_tile_failure" ||
                        test.id == "0605_page_layout_rejects_later_metadata_tile_failure" ||
+                       test.id == "0653_render_rejects_invalid_symbol_palette_profile" ||
                        test.id == "0600_decode_reports_unsupported_payload_format" ||
                        test.id == "0601_decode_propagates_nonindexed_erasure_map_allocation_failure" ||
                        test.id == "0129_stealth_container_lengths" ||

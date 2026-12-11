@@ -23233,7 +23233,6 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                                   : symbol_q,
                                               profile) ||
             (page_symbol_count && !frame_data) ||
-            page_capacity_symbols < page_symbol_count ||
             physical_page_capacity_symbols >
 #ifdef MAKOCODE_TEST_BUILD
                 ((u64)(makocode_test_page_palette_capacity_limit
@@ -23553,19 +23552,15 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                         const PaletteColor* metadata_color = 0;
                         if (local_x >= tile_values.metadata_square_x0 &&
                             local_x < tile_values.metadata_square_x0 + tile_values.metadata_square_side &&
-                            local_y >= tile_values.metadata_square_y0 &&
-                            local_y < tile_values.metadata_square_y0 + tile_values.metadata_square_side) {
+                            local_y >= tile_values.metadata_square_y0) {
                             usize square_cell =
                                 (usize)(local_y - tile_values.metadata_square_y0) *
                                     tile_values.metadata_square_side +
                                 (local_x - tile_values.metadata_square_x0);
                             if (square_cell < tile_values.metadata_length_prefix_bits) {
-                                if (bit < tile_values.palette_count) {
-                                    metadata_color = &tile_values.palette[bit];
-                                }
+                                metadata_color = &tile_values.palette[bit];
                             } else if (square_cell < (usize)tile_values.metadata_length_prefix_bits +
-                                                       tile_values.metadata_symbol_count &&
-                                       bit < tile_values.palette_count) {
+                                                       tile_values.metadata_symbol_count) {
                                 metadata_color = &tile_values.palette[bit];
                             }
                         }
@@ -23596,7 +23591,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                 }
             }
             if (footer_render_layout.over_barcode && has_footer_text &&
-                payload_rectangle_pixel && !reserved_pixel &&
+                payload_rectangle_pixel &&
                 footer_is_text_pixel(footer_text, footer_length, footer_render_layout, column, row)) {
                 rgb[0] = footer_text_rgb[0];
                 rgb[1] = footer_text_rgb[1];
@@ -24114,8 +24109,6 @@ bool normalize_store_path(const char* source,
         }
     }
     if (!output.ensure(result_length + 1u)) {
-        makocode_platform_free(scratch.data);
-        scratch.data = 0;
         return false;
     }
     usize cursor = 0u;
