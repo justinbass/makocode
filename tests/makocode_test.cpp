@@ -9128,6 +9128,67 @@ static std::vector<TestCase> build_cases() {
                          require(metadata_build_calls == 0u,
                                  id + ": renderer skipped invalid-profile rejection and built metadata");
                      }});
+    cases.push_back({"0661_render_rejects_out_of_field_symbol",
+                     "Palette-symbol rendering rejects an out-of-field frame symbol",
+                     [](const fs::path& work) {
+                         const std::string id =
+                             "0661_render_rejects_out_of_field_symbol";
+                         const char palette_text[] =
+                             "#FF0000 #0000FF #FFFFFF #000000";
+                         ImageMappingConfig mapping;
+                         makocode::PaletteSymbolProfile profile;
+                         require(image_mapping_set_palette_text(
+                                     mapping, palette_text,
+                                     sizeof(palette_text) - 1u, "test") &&
+                                     image_mapping_build_custom_palette(mapping,
+                                                                        "test") &&
+                                     makocode::palette_symbol_profile(
+                                         mapping.custom_palette_count, profile) &&
+                                     profile.field_order == 65536u,
+                                 id + ": could not build the four-color symbol profile");
+                         makocode::EccSummary summary;
+                         summary.palette_symbol_stream = true;
+                         makocode::ByteBuffer frame, rendered;
+                         require(frame.ensure(4u),
+                                 id + ": could not allocate one frame symbol");
+                         frame.size = 4u;
+                         write_le_u32(frame.data, (u32)profile.field_order);
+                         FooterLayout footer;
+                         footer.data_height_pixels = 64u;
+                         MetadataTile::Values tile;
+                         metadata_tile_build_call_count = 0u;
+                         fs::path diagnostic_path = work / "invalid_symbol.err";
+                         int saved_stderr = dup(STDERR_FILENO);
+                         int diagnostic_fd = open(diagnostic_path.c_str(),
+                                                  O_WRONLY | O_CREAT | O_TRUNC,
+                                                  0600);
+                         require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                                 id + ": could not prepare symbol diagnostic capture");
+                         bool was_quiet = makocode_test_quiet_stderr;
+                         makocode_test_quiet_stderr = false;
+                         require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                                 id + ": could not redirect symbol diagnostic");
+                         close(diagnostic_fd);
+                         bool encoded = encode_page_to_ppm(
+                             mapping, frame, 32u, 0u, 64u, 64u, 0u, 32u,
+                             &summary, 0.0, nullptr, 0u, footer, rendered,
+                             0u, 0u, false, &tile, nullptr, 1u);
+                         std::fflush(stderr);
+                         makocode_test_quiet_stderr = was_quiet;
+                         int restore_stderr_status =
+                             dup2(saved_stderr, STDERR_FILENO);
+                         close(saved_stderr);
+                         require(restore_stderr_status >= 0,
+                                 id + ": could not restore symbol diagnostics");
+                         u32 metadata_build_calls = metadata_tile_build_call_count;
+                         metadata_tile_build_call_count = 0u;
+                         std::string diagnostic = read_file(diagnostic_path);
+                         require(!encoded && metadata_build_calls == 0u &&
+                                     diagnostic.find(
+                                         "encode_page_to_ppm: invalid field-symbol dot value") !=
+                                         std::string::npos,
+                                 id + ": renderer did not reject the out-of-field symbol");
+                     }});
     cases.push_back({"0654_render_rejects_page_salt_without_page_index",
                      "Salted palette-symbol rendering rejects a zero page index",
                      [](const fs::path&) {
@@ -16712,6 +16773,50 @@ static std::vector<TestCase> build_cases() {
                     failed_rank_map_allocation_size == rank_map_allocation_capacity &&
                     failed_rank_map_allocation_index == rank_map_allocation_index + 1u,
                 id + ": payload rank-map allocation failure did not abort rendering");
+        minify_allocation_failure_at = (unsigned long)rank_map_allocation_index + 1ul;
+        makocode::ByteBuffer quiet_rank_map_render;
+        const fs::path quiet_rank_map_diagnostics =
+            work / "rank-map-allocation-failure-quiet.err";
+        int quiet_saved_stderr = dup(STDERR_FILENO);
+        int quiet_rank_map_diagnostic_fd = open(quiet_rank_map_diagnostics.c_str(),
+                                                O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(quiet_saved_stderr >= 0 && quiet_rank_map_diagnostic_fd >= 0,
+                id + ": could not prepare quiet rank-map diagnostic capture");
+        require(dup2(quiet_rank_map_diagnostic_fd, STDERR_FILENO) >= 0,
+                id + ": could not redirect quiet rank-map diagnostics");
+        close(quiet_rank_map_diagnostic_fd);
+        previous_metadata_disabled = g_encode_metadata_disabled;
+        g_encode_metadata_disabled = true;
+        bool quiet_rank_map_quiet = makocode_test_quiet_stderr;
+        makocode_test_quiet_stderr = true;
+        bool quiet_rank_map_allocation_ok = encode_page_to_ppm(
+            mapping, frame, frame_bit_count, 0u, width, height, 1u, bits_per_page,
+            &encoder.ecc_info(), 0.0, footer_text, sizeof(footer_text) - 1u,
+            footer, quiet_rank_map_render, encoder.ecc_info().unknown_error_budget,
+            encoder.ecc_info().overlay_erasure_budget, false, nullptr, nullptr,
+            page_count);
+        makocode_test_quiet_stderr = quiet_rank_map_quiet;
+        g_encode_metadata_disabled = previous_metadata_disabled;
+        std::fflush(stderr);
+        int quiet_restore_rank_map_stderr = dup2(quiet_saved_stderr, STDERR_FILENO);
+        close(quiet_saved_stderr);
+        std::string quiet_rank_map_failure_error =
+            read_file(quiet_rank_map_diagnostics);
+        unsigned long quiet_failed_rank_map_allocation_size =
+            minify_allocation_failure_size;
+        unsigned long quiet_failed_rank_map_allocation_index =
+            minify_allocation_count;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        require(quiet_restore_rank_map_stderr >= 0 &&
+                    quiet_rank_map_failure_error.empty() &&
+                    !quiet_rank_map_allocation_ok &&
+                    quiet_failed_rank_map_allocation_size ==
+                        rank_map_allocation_capacity &&
+                    quiet_failed_rank_map_allocation_index ==
+                        rank_map_allocation_index + 1u,
+                id + ": quiet payload rank-map failure was not silent");
         size_t payload_skip_mask_capacity = 64u;
         while (payload_skip_mask_capacity < (size_t)width * data_height) {
             payload_skip_mask_capacity *= 2u;
@@ -20688,8 +20793,20 @@ static std::vector<TestCase> build_cases() {
                 "0173: could not create nested FIFO input");
         ArchiveBuildContext archive;
         require(archive_init(archive), "0173: archive initialization failed");
+        auto count_open_descriptors = []() {
+            int count = 0;
+            int limit = ::getdtablesize();
+            for (int fd = 0; fd < limit; ++fd) {
+                if (::fcntl(fd, F_GETFD) >= 0) ++count;
+            }
+            return count;
+        };
+        int descriptors_before = count_open_descriptors();
         require(!archive_collect_directory(input.c_str(), "input", archive),
                 "0173: parent collection accepted a failed nested scan");
+        int descriptors_after = count_open_descriptors();
+        require(descriptors_after == descriptors_before,
+                "0173: recursive failure leaked a parent directory descriptor");
         std::set<std::string> collected_paths;
         for (usize cursor = 0u; cursor < archive.path_registry.size;) {
             const char* path = reinterpret_cast<const char*>(archive.path_registry.data + cursor);

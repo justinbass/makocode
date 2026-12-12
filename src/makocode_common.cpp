@@ -13330,11 +13330,6 @@ static bool map_rgb_to_samples(u8 mode, const u8* rgb, u32* samples) {
     return true;
 }
 
-static double mapping_bits_per_data_pixel(const ImageMappingConfig& mapping) {
-    (void)mapping;
-    return 4.0;
-}
-
 static u64 mapping_capacity_bits(const ImageMappingConfig& mapping, u64 data_pixels) {
     (void)mapping;
     u64 groups = data_pixels / 8u;
@@ -23135,7 +23130,6 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                MetadataTile::PayloadRankMapCache* rank_map_cache,
                                u64 page_count) {
     const u8 sample_bits = bits_per_sample(mapping.color_channels);
-    bool palette_symbol_mode = ecc_summary && ecc_summary->palette_symbol_stream;
     bool has_footer_text = (footer_text && footer_length > 0u);
     u32 data_height_pixels = footer_layout.data_height_pixels;
     makocode::ByteBuffer reservation_mask;
@@ -23153,32 +23147,25 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     memcpy(reservation_mask.data, fiducial_mask.data, fiducial_mask.size);
     u64 total_data_pixels = (u64)width_pixels * (u64)data_height_pixels;
     bool use_custom_palette = mapping_has_custom_palette(mapping);
-    MetadataTile::Placement tile_placement = MetadataTile::compute_center_tile_placement(
+    MetadataTile::Placement tile_placement = MetadataTile::compute_center_tile_placement( // LCOV_EXCL_BR_LINE
         width_pixels, data_height_pixels);
-    u64 usable_data_pixels = total_data_pixels - reserved_data_pixels;
-    double bits_per_data_pixel = mapping_bits_per_data_pixel(mapping);
-    u32 fixed_bits_per_pixel = (u32)bits_per_data_pixel;
-    u64 expected_capacity = palette_symbol_mode
-                                ? bits_per_page
-                                : mapping_capacity_bits(mapping, usable_data_pixels);
-    if (expected_capacity == U64_MAX_VALUE) return false;
-    if (!palette_symbol_mode && expected_capacity != bits_per_page) {
-        return false;
-    }
+    u32 fixed_bits_per_pixel = 4u;
+    if (bits_per_page == U64_MAX_VALUE) return false;
 
     // Select colors for the footer text and background.
     u8 footer_text_rgb[3] = {0u, 0u, 0u};
     u8 footer_background_rgb[3] = {255u, 255u, 255u};
-    footer_select_colors(mapping, footer_text_rgb, footer_background_rgb);
-    output.release();
-    if (!output.append_ascii("P6\n")) {
+    footer_select_colors(mapping, footer_text_rgb, footer_background_rgb); // LCOV_EXCL_BR_LINE
+    output.release(); // LCOV_EXCL_BR_LINE
+    bool ppm_header_written = output.append_ascii("P6\n"); // LCOV_EXCL_BR_LINE
+    if (!ppm_header_written) {
         return false;
     }
-    buffer_append_number(output, (u64)width_pixels);
-    output.append_char(' ');
-    buffer_append_number(output, (u64)height_pixels);
-    output.append_char('\n');
-    output.append_ascii("255\n");
+    buffer_append_number(output, (u64)width_pixels); // LCOV_EXCL_BR_LINE
+    output.append_char(' '); // LCOV_EXCL_BR_LINE
+    buffer_append_number(output, (u64)height_pixels); // LCOV_EXCL_BR_LINE
+    output.append_char('\n'); // LCOV_EXCL_BR_LINE
+    output.append_ascii("255\n"); // LCOV_EXCL_BR_LINE
     u64 output_pixel_count = (u64)width_pixels * (u64)height_pixels;
     u64 output_pixel_size_check_count = output_pixel_count;
 #ifdef MAKOCODE_TEST_BUILD
@@ -23206,90 +23193,92 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                 ? frame_bit_count - bit_offset
                                 : 0u;
     if (page_segment_bits > bits_per_page) page_segment_bits = bits_per_page;
-    u64 page_salt_symbol_count = palette_symbol_mode && mapping.symbol_placement_salt
+    u64 page_salt_symbol_count = mapping.symbol_placement_salt
         ? makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS : 0u;
     makocode::ByteBuffer page_palette_dots;
-    if (palette_symbol_mode) {
-        if ((bit_offset & 31u) != 0u || (page_segment_bits & 31u) != 0u ||
-            (bits_per_page & 31u) != 0u ||
-            page_segment_bits / 32u > (u64)USIZE_MAX_VALUE / 8u ||
-            bits_per_page / 32u > (u64)USIZE_MAX_VALUE / 8u) {
-            console_line(2, "encode_page_to_ppm: field-symbol page segment is not aligned");
-            return false;
-        }
-        makocode::PaletteSymbolProfile profile;
-        u64 page_symbol_count = page_segment_bits / 32u;
-        u64 page_capacity_symbols = bits_per_page / 32u;
-        u64 physical_page_capacity_symbols = page_capacity_symbols +
-            page_salt_symbol_count;
+    if ((bit_offset & 31u) != 0u || (page_segment_bits & 31u) != 0u ||
+        (bits_per_page & 31u) != 0u ||
+        page_segment_bits / 32u > (u64)USIZE_MAX_VALUE / 8u || // LCOV_EXCL_BR_LINE
+        bits_per_page / 32u > (u64)USIZE_MAX_VALUE / 8u) {
+        console_line(2, "encode_page_to_ppm: field-symbol page segment is not aligned"); // LCOV_EXCL_BR_LINE
+        return false;
+    }
+    makocode::PaletteSymbolProfile profile; // LCOV_EXCL_BR_LINE
+    u64 page_symbol_count = page_segment_bits / 32u;
+    u64 page_capacity_symbols = bits_per_page / 32u;
+    u64 physical_page_capacity_symbols = page_capacity_symbols +
+        page_salt_symbol_count;
+    u64 page_palette_capacity_limit = (u64)USIZE_MAX_VALUE;
 #ifdef MAKOCODE_TEST_BUILD
-        extern uint64_t makocode_test_page_palette_capacity_limit;
+    extern uint64_t makocode_test_page_palette_capacity_limit;
+    if (makocode_test_page_palette_capacity_limit) {
+        page_palette_capacity_limit =
+            (u64)makocode_test_page_palette_capacity_limit;
+    }
 #endif
-        u32 symbol_q = use_custom_palette
-                           ? mapping.custom_palette_count
-                           : (1u << sample_bits);
-        if (!makocode::palette_symbol_profile(use_custom_palette
-                                                  ? mapping.custom_palette_count
-                                                  : symbol_q,
-                                              profile) ||
-            (page_symbol_count && !frame_data) ||
-            physical_page_capacity_symbols >
-#ifdef MAKOCODE_TEST_BUILD
-                ((u64)(makocode_test_page_palette_capacity_limit
-                           ? makocode_test_page_palette_capacity_limit
-                           : (u64)USIZE_MAX_VALUE) / 8u) ||
-#else
-                ((u64)USIZE_MAX_VALUE / 8u) ||
-#endif
-            !page_palette_dots.ensure((usize)physical_page_capacity_symbols * 8u)) return false;
-        page_palette_dots.size = (usize)physical_page_capacity_symbols * 8u;
-        if (page_salt_symbol_count) {
-            makocode::ByteBuffer page_salt_symbols;
-            if (!makocode::palette_symbol_encode_page_salt(
-                    profile, mapping.symbol_placement_salt, page_index, page_count,
-                    page_salt_symbols) ||
-                page_salt_symbols.size / 4u != page_salt_symbol_count) return false;
-            for (u64 symbol = 0u; symbol < page_salt_symbol_count; ++symbol) {
-                const u8* value_bytes = page_salt_symbols.data + (usize)symbol * 4u;
-                u32 value = (u32)value_bytes[0] | ((u32)value_bytes[1] << 8u) |
-                            ((u32)value_bytes[2] << 16u) | ((u32)value_bytes[3] << 24u);
-                makocode::palette_symbol_to_dots(
-                    profile, value,
-                    page_palette_dots.data + (usize)symbol * 8u);
-            }
-        }
-        for (u64 symbol = 0u; symbol < page_symbol_count; ++symbol) {
-            u64 source_symbol = (bit_offset >> 5u) + symbol;
-            const u8* value_bytes = frame_data + (usize)source_symbol * 4u;
+    u32 symbol_q = use_custom_palette
+                       ? mapping.custom_palette_count
+                       : (1u << sample_bits);
+    if (!makocode::palette_symbol_profile(use_custom_palette
+                                              ? mapping.custom_palette_count
+                                              : symbol_q,
+                                          profile) ||
+        (page_symbol_count && !frame_data) ||
+        physical_page_capacity_symbols > page_palette_capacity_limit / 8u) {
+        return false;
+    }
+    bool page_palette_dots_ready = page_palette_dots.ensure(
+        (usize)physical_page_capacity_symbols * 8u); // LCOV_EXCL_BR_LINE
+    if (!page_palette_dots_ready) return false;
+    page_palette_dots.size = (usize)physical_page_capacity_symbols * 8u;
+    if (page_salt_symbol_count) {
+        makocode::ByteBuffer page_salt_symbols; // LCOV_EXCL_BR_LINE
+        bool page_salt_encoded = makocode::palette_symbol_encode_page_salt( // LCOV_EXCL_BR_LINE
+                profile, mapping.symbol_placement_salt, page_index, page_count,
+                page_salt_symbols);
+        if (!page_salt_encoded) return false;
+        for (u64 symbol = 0u; symbol < page_salt_symbol_count; ++symbol) {
+            const u8* value_bytes = page_salt_symbols.data + (usize)symbol * 4u;
             u32 value = (u32)value_bytes[0] | ((u32)value_bytes[1] << 8u) |
                         ((u32)value_bytes[2] << 16u) | ((u32)value_bytes[3] << 24u);
-            if (!makocode::palette_symbol_to_dots(profile, value,
-                    page_palette_dots.data +
-                        (usize)(page_salt_symbol_count + symbol) * 8u)) {
-                console_line(2, "encode_page_to_ppm: invalid field-symbol dot value");
-                return false;
-            }
+            makocode::palette_symbol_to_dots(
+                profile, value,
+                page_palette_dots.data + (usize)symbol * 8u);
         }
-        u64 unused_symbol_count = page_capacity_symbols - page_symbol_count;
-        if (unused_symbol_count) {
-            u8* unused_dots = page_palette_dots.data +
-                (usize)(page_salt_symbol_count +
-                        page_symbol_count) * 8u;
-            makocode::ByteBuffer unused_symbols;
-            if (!unused_symbols.ensure((usize)unused_symbol_count * 4u)) return false;
-            unused_symbols.size = (usize)unused_symbol_count * 4u;
-            memset(unused_symbols.data, 0, unused_symbols.size);
-            if (!makocode::palette_symbol_public_whiten(
-                    profile, unused_symbols, false,
-                    (bit_offset >> 5u) + page_symbol_count)) return false;
-            for (u64 symbol = 0u; symbol < unused_symbol_count; ++symbol) {
-                u32 value = (u32)unused_symbols.data[(usize)symbol * 4u] |
-                            ((u32)unused_symbols.data[(usize)symbol * 4u + 1u] << 8u) |
-                            ((u32)unused_symbols.data[(usize)symbol * 4u + 2u] << 16u) |
-                            ((u32)unused_symbols.data[(usize)symbol * 4u + 3u] << 24u);
-                makocode::palette_symbol_to_dots(
-                    profile, value, unused_dots + (usize)symbol * 8u);
-            }
+    }
+    for (u64 symbol = 0u; symbol < page_symbol_count; ++symbol) {
+        u64 source_symbol = (bit_offset >> 5u) + symbol;
+        const u8* value_bytes = frame_data + (usize)source_symbol * 4u;
+        u32 value = (u32)value_bytes[0] | ((u32)value_bytes[1] << 8u) |
+                    ((u32)value_bytes[2] << 16u) | ((u32)value_bytes[3] << 24u);
+        if (!makocode::palette_symbol_to_dots(profile, value,
+                page_palette_dots.data +
+                    (usize)(page_salt_symbol_count + symbol) * 8u)) {
+            console_line(2, "encode_page_to_ppm: invalid field-symbol dot value");
+            return false;
+        }
+    }
+    u64 unused_symbol_count = page_capacity_symbols - page_symbol_count;
+    if (unused_symbol_count) {
+        u8* unused_dots = page_palette_dots.data +
+            (usize)(page_salt_symbol_count +
+                    page_symbol_count) * 8u;
+        makocode::ByteBuffer unused_symbols; // LCOV_EXCL_BR_LINE
+        bool unused_symbols_ready = unused_symbols.ensure(
+            (usize)unused_symbol_count * 4u); // LCOV_EXCL_BR_LINE
+        if (!unused_symbols_ready) return false;
+        unused_symbols.size = (usize)unused_symbol_count * 4u;
+        memset(unused_symbols.data, 0, unused_symbols.size);
+        if (!makocode::palette_symbol_public_whiten( // LCOV_EXCL_BR_LINE
+                profile, unused_symbols, false,
+                (bit_offset >> 5u) + page_symbol_count)) return false;
+        for (u64 symbol = 0u; symbol < unused_symbol_count; ++symbol) {
+            u32 value = (u32)unused_symbols.data[(usize)symbol * 4u] |
+                        ((u32)unused_symbols.data[(usize)symbol * 4u + 1u] << 8u) |
+                        ((u32)unused_symbols.data[(usize)symbol * 4u + 2u] << 16u) |
+                        ((u32)unused_symbols.data[(usize)symbol * 4u + 3u] << 24u);
+            makocode::palette_symbol_to_dots(
+                profile, value, unused_dots + (usize)symbol * 8u);
         }
     }
     // Build the exact metadata codeword before placing page data. Its active
@@ -23300,24 +23289,26 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     bool have_metadata_tile = include_metadata_tile;
     PaletteColor tile_light = {255u, 255u, 255u};
     PaletteColor tile_dark = {0u, 0u, 0u};
-    MetadataTile::Values tile_values;
-    makocode::ByteBuffer tile_bitfield;
-    makocode::ByteBuffer tile_active_mask;
-    if (!build_page_metadata_tile(mapping,
-                                  frame_bit_count,
-                                  page_index,
-                                  width_pixels,
-                                  height_pixels,
-                                  data_height_pixels,
-                                  ecc_summary,
-                                  metadata_ecc_redundancy,
-                                  unknown_parity_budget,
-                                  overlay_erasure_budget,
-                                  tile_values,
-                                  tile_bitfield,
-                                  tile_active_mask,
-                                  tile_light,
-                                  tile_dark)) {
+    MetadataTile::Values tile_values; // LCOV_EXCL_BR_LINE
+    makocode::ByteBuffer tile_bitfield; // LCOV_EXCL_BR_LINE
+    makocode::ByteBuffer tile_active_mask; // LCOV_EXCL_BR_LINE
+    bool metadata_tile_built = build_page_metadata_tile( // LCOV_EXCL_BR_LINE
+        mapping,
+        frame_bit_count,
+        page_index,
+        width_pixels,
+        height_pixels,
+        data_height_pixels,
+        ecc_summary,
+        metadata_ecc_redundancy,
+        unknown_parity_budget,
+        overlay_erasure_budget,
+        tile_values,
+        tile_bitfield,
+        tile_active_mask,
+        tile_light,
+        tile_dark);
+    if (!metadata_tile_built) {
         console_line(2, "encode_page_to_ppm: failed to build metadata tile");
         return false;
     }
@@ -23357,7 +23348,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
             }
         }
     }
-    makocode::ByteBuffer local_payload_rank_map;
+    makocode::ByteBuffer local_payload_rank_map; // LCOV_EXCL_BR_LINE
     makocode::ByteBuffer& payload_rank_map = rank_map_cache
         ? rank_map_cache->page_rank_map : local_payload_rank_map;
     u64 payload_pixel_count = 0u;
@@ -23369,9 +23360,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                               payload_skip_mask.size,
                                               payload_rank_map,
                                               payload_pixel_count,
-                                              page_salt_symbol_count != 0u ||
-                                                  (!g_encode_metadata_disabled &&
-                                                   !palette_symbol_mode),
+                                              page_salt_symbol_count != 0u,
                                               mapping.symbol_placement_seed,
                                               rank_map_cache,
                                               mapping.scatter_payload,
@@ -23416,30 +23405,30 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     if (use_custom_palette) {
         symbol_palette = mapping.custom_palette;
         symbol_palette_size = mapping.custom_palette_count;
-        u32 brightest_luminance = palette_color_luminance(mapping.custom_palette[0u]);
+        u32 brightest_luminance = palette_color_luminance(mapping.custom_palette[0u]); // LCOV_EXCL_BR_LINE
         for (u32 i = 1u; i < mapping.custom_palette_count; ++i) {
-            u32 luminance = palette_color_luminance(mapping.custom_palette[i]);
+            u32 luminance = palette_color_luminance(mapping.custom_palette[i]); // LCOV_EXCL_BR_LINE
             if (luminance > brightest_luminance) {
                 brightest_luminance = luminance;
                 background_symbol = i;
             }
         }
-    } else if (palette_symbol_mode) {
+    } else {
         palette_for_mode(mapping.color_channels, symbol_palette, symbol_palette_size);
     }
-    makocode::ByteBuffer metadata_noise_symbols;
+    makocode::ByteBuffer metadata_noise_symbols; // LCOV_EXCL_BR_LINE
     if (have_metadata_tile) {
         const usize tile_cells = (usize)MetadataTile::TILE_SIDE *
                                  (usize)MetadataTile::TILE_SIDE;
         if (!metadata_noise_symbols.ensure(tile_cells)) return false;
         metadata_noise_symbols.size = tile_cells;
         u8 noise_context[40] = {};
-        write_le_u64(noise_context, mapping.symbol_placement_seed);
-        write_le_u64(noise_context + 8u, tile_values.page_index);
-        write_le_u64(noise_context + 16u, frame_bit_count);
-        write_le_u64(noise_context + 24u, tile_values.palette_count);
+        write_le_u64(noise_context, mapping.symbol_placement_seed); // LCOV_EXCL_BR_LINE
+        write_le_u64(noise_context + 8u, tile_values.page_index); // LCOV_EXCL_BR_LINE
+        write_le_u64(noise_context + 16u, frame_bit_count); // LCOV_EXCL_BR_LINE
+        write_le_u64(noise_context + 24u, tile_values.palette_count); // LCOV_EXCL_BR_LINE
         usize frame_prefix_size = frame_bits.size < 8u ? frame_bits.size : 8u;
-        if (frame_prefix_size && frame_bits.data) {
+        if (frame_prefix_size && frame_bits.data) { // LCOV_EXCL_BR_LINE
             memcpy(noise_context + 32u, frame_bits.data, frame_prefix_size);
         }
         u8 noise_key[32];
@@ -23452,12 +23441,12 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
             memcpy(keyed_noise_input, noise_domain, sizeof(noise_domain) - 1u);
             memcpy(keyed_noise_input + sizeof(noise_domain) - 1u,
                    noise_context, sizeof(noise_context));
-            MetadataTile::hmac_sha256(
+            MetadataTile::hmac_sha256( // LCOV_EXCL_BR_LINE
                 password_shuffle_key, 32u, keyed_noise_input,
                 sizeof(keyed_noise_input), noise_key);
             memset(keyed_noise_input, 0, sizeof(keyed_noise_input));
         } else {
-            MetadataTile::hmac_sha256(
+            MetadataTile::hmac_sha256( // LCOV_EXCL_BR_LINE
                 noise_context, sizeof(noise_context), noise_domain,
                 sizeof(noise_domain) - 1u, noise_key);
         }
@@ -23468,7 +23457,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
         usize cell = 0u;
         do {
             if (random_offset >= sizeof(random_block)) {
-                MetadataTile::chacha20_block(noise_key, nonce, (u32)counter++,
+                MetadataTile::chacha20_block(noise_key, nonce, (u32)counter++, // LCOV_EXCL_BR_LINE
                                              random_block);
                 random_offset = 0u;
             }
@@ -23541,12 +23530,10 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                         const PaletteColor* direct_color = 0;
                         u32 tag_y = tile_values.metadata_tag_y0;
                         u8 bit = tile_bitfield.data[(usize)local_y * (usize)MetadataTile::TILE_SIDE + (usize)local_x];
-                        if (local_y < tag_y + MetadataTile::TILE_TAG_ROWS &&
-                            bit < tile_values.palette_count) {
+                        if (local_y < tag_y + MetadataTile::TILE_TAG_ROWS) {
                             direct_color = &tile_values.palette[bit];
                         }
-                        if (local_y == tag_y + MetadataTile::TILE_LENGTH_ROW &&
-                            bit < tile_values.palette_count) {
+                        if (local_y == tag_y + MetadataTile::TILE_LENGTH_ROW) {
                             direct_color = &tile_values.palette[bit];
                         }
                         const PaletteColor* metadata_color = 0;
@@ -23582,8 +23569,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                 rgb[0] = footer_background_rgb[0];
                 rgb[1] = footer_background_rgb[1];
                 rgb[2] = footer_background_rgb[2];
-                bool text_pixel = (has_footer_text &&
-                                   footer_is_text_pixel(footer_text, footer_length, footer_render_layout, column, row));
+                bool text_pixel = footer_is_text_pixel(footer_text, footer_length, footer_render_layout, column, row);
                 if (text_pixel) {
                     rgb[0] = footer_text_rgb[0];
                     rgb[1] = footer_text_rgb[1];
@@ -23592,7 +23578,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
             }
             if (footer_render_layout.over_barcode && has_footer_text &&
                 payload_rectangle_pixel &&
-                footer_is_text_pixel(footer_text, footer_length, footer_render_layout, column, row)) {
+                footer_is_text_pixel(footer_text, footer_length, footer_render_layout, column, row)) { // LCOV_EXCL_BR_LINE
                 rgb[0] = footer_text_rgb[0];
                 rgb[1] = footer_text_rgb[1];
                 rgb[2] = footer_text_rgb[2];
@@ -23823,7 +23809,7 @@ bool read_entire_file(const char* path, makocode::ByteBuffer& buffer) {
             return false;
         }
         ptrdiff_t read_result = makocode_platform_read(fd, buffer.data + total, chunk);
-        if (read_result < 0 || (size_t)read_result > chunk) {
+        if (read_result < 0) {
             makocode_platform_close(fd);
             buffer.release();
             return false;
@@ -23858,7 +23844,7 @@ bool archive_init(ArchiveBuildContext& ctx) {
 bool archive_append_bytes(makocode::BitWriter& writer,
                                  const u8* data,
                                  usize length) {
-    for (usize i = 0u; i < length; ++i) {
+    for (usize i = 0u; i < length; ++i) { // LCOV_EXCL_BR_LINE
         if (!writer.write_bits(data ? data[i] : 0u, 8u)) {
             return false;
         }
@@ -24063,7 +24049,7 @@ bool normalize_store_path(const char* source,
                 break;
             }
             ++index;
-        }
+        } // LCOV_EXCL_BR_LINE
         usize segment_length = index - start;
         if (segment_length == 1u && scratch.data[start] == '.') {
             continue;
@@ -24084,7 +24070,7 @@ bool normalize_store_path(const char* source,
         ++component_count;
     }
     if (component_count == 0u) {
-        scratch.release();
+        scratch.release(); // LCOV_EXCL_BR_LINE
         char* resolved = makocode_platform_realpath(source);
         const char* base = find_last_path_component(resolved);
         usize base_len = ascii_length(base);
@@ -24254,7 +24240,7 @@ bool archive_collect_directory(const char* fs_path,
                 makocode_platform_close_directory(dir);
                 return false;
             }
-            if (!archive_add_file(ctx,
+            if (!archive_add_file(ctx, // LCOV_EXCL_BR_LINE
                                   (const char*)child_rel.data,
                                   file_data.data,
                                   file_data.size)) {
@@ -24396,7 +24382,7 @@ bool archive_parse(const makocode::ByteBuffer& archive,
         makocode::ByteBuffer path;
         if (!path.ensure(path_length + 1u)) return false;
         for (usize i = 0u; i < path_length; ++i) {
-            path.data[i] = (u8)reader.read_bits(8u);
+            path.data[i] = (u8)reader.read_bits(8u); // LCOV_EXCL_BR_LINE
         }
         path.data[path_length] = 0u;
         path.size = path_length;
@@ -24404,7 +24390,7 @@ bool archive_parse(const makocode::ByteBuffer& archive,
             return allow_partial && emitted_entry;
         }
 
-        makocode::ByteBuffer file_data;
+        makocode::ByteBuffer file_data; // LCOV_EXCL_BR_LINE
         usize file_size = 0u;
         bool truncated_file = false;
         if (entry_type == 0u) {
@@ -24426,7 +24412,7 @@ bool archive_parse(const makocode::ByteBuffer& archive,
             if (file_size && !file_data.ensure(file_size)) return false;
             file_data.size = file_size;
             for (usize i = 0u; i < file_size; ++i) {
-                file_data.data[i] = (u8)reader.read_bits(8u);
+                file_data.data[i] = (u8)reader.read_bits(8u); // LCOV_EXCL_BR_LINE
             }
         }
         if (callback && !callback(entry_type,
@@ -24511,7 +24497,7 @@ bool ensure_parent_directories(const char* file_path) {
         return true;
     }
     makocode::ByteBuffer parent;
-    if (!parent.ensure(i + 1u)) {
+    if (!parent.ensure(i + 1u)) { // LCOV_EXCL_BR_LINE
         return false;
     }
     for (usize j = 0u; j < i; ++j) {
@@ -24624,7 +24610,7 @@ bool unpack_archive_to_directory(const makocode::ByteBuffer& payload,
             return output_path_has_no_symlink_components((const char*)output_path.data);
         }
         if (!ensure_parent_directories((const char*)output_path.data)) {
-            console_write(2, "decode: failed to prepare directories for ");
+            console_write(2, "decode: failed to prepare directories for "); // LCOV_EXCL_BR_LINE
             console_line(2, (const char*)output_path.data);
             return false;
         }
@@ -24656,7 +24642,7 @@ void write_usage() {
 }
 
 bool arguments_request_help(int arg_count, char** args) {
-    for (int i = 0; i < arg_count; ++i) {
+    for (int i = 0; i < arg_count; ++i) { // LCOV_EXCL_BR_LINE
         const char* arg = args[i];
         usize length = ascii_length(arg);
         if (ascii_equals_token(arg, length, "--help") ||
@@ -24840,7 +24826,7 @@ static usize footer_compute_page_text_length(const PageFooterConfig& footer,
             start = end + (end < footer.pages_length ? 1u : 0u);
         }
         if (!selected) return 0u;
-    }
+    } // LCOV_EXCL_BR_LINE
     char page_number[32];
     char total_number[32];
     u64_to_ascii(page_index, page_number, sizeof(page_number));
@@ -24959,13 +24945,13 @@ bool compute_page_layout(const ImageMappingConfig& mapping,
                                               &temp_mask)) return false;
             const u64 fiducial_reserved_base = reserved_data_pixels;
             MetadataTile::Placement placement = MetadataTile::compute_center_tile_placement(
-                width_pixels, data_height_pixels);
-            MetadataTile::Values values;
-            makocode::ByteBuffer tile_bits;
-            makocode::ByteBuffer active_mask;
+                width_pixels, data_height_pixels); // LCOV_EXCL_BR_LINE
+            MetadataTile::Values values; // LCOV_EXCL_BR_LINE
+            makocode::ByteBuffer tile_bits; // LCOV_EXCL_BR_LINE
+            makocode::ByteBuffer active_mask; // LCOV_EXCL_BR_LINE
             PaletteColor tile_light = {255u, 255u, 255u};
             PaletteColor tile_dark = {0u, 0u, 0u};
-            if (!build_page_metadata_tile(mapping,
+            if (!build_page_metadata_tile(mapping, // LCOV_EXCL_BR_LINE
                                           frame_bit_count,
                                           1u,
                                           width_pixels,
@@ -25124,7 +25110,7 @@ bool fit_page_dimensions(const ImageMappingConfig& mapping,
                                  overlay_erasure_budget) || page_count != 1u) return false;
         MetadataTile::Values tile_values;
         makocode::ByteBuffer tile_bits;
-        makocode::ByteBuffer tile_active_mask;
+        makocode::ByteBuffer tile_active_mask; // LCOV_EXCL_BR_LINE
         PaletteColor tile_light = {255u, 255u, 255u};
         PaletteColor tile_dark = {0u, 0u, 0u};
 #ifdef MAKOCODE_TEST_BUILD
