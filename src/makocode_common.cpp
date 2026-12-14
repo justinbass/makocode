@@ -22108,7 +22108,14 @@ bool frame_bits_to_payload(const u8* frame_data,
         usize payload_bytes = (usize)(payload_bits / 8u);
         usize symbol_count = (usize)(payload_bits / 32u);
         if (payload_bytes && !output.ensure(payload_bytes)) return false;
+#ifdef MAKOCODE_TEST_FRAME_PAYLOAD_COPY
+        if (payload_bytes) {
+            MAKOCODE_TEST_FRAME_PAYLOAD_COPY(output.data, frame_data,
+                                             payload_bytes);
+        }
+#else
         if (payload_bytes) memcpy(output.data, frame_data, payload_bytes);
+#endif
         output.size = payload_bytes;
         out_bit_count = payload_bits;
         if (erased_symbols) {
@@ -22127,13 +22134,6 @@ bool frame_bits_to_payload(const u8* frame_data,
         return true;
     }
     return false;
-}
-
-static bool metadata_center_color_is_dominant(bool metadata_absent,
-                                             u32 dominant_center_color) {
-    return metadata_absent ||
-           dominant_center_color * 100u >=
-               MetadataTile::TILE_SIDE * MetadataTile::TILE_SIDE * 75u;
 }
 
 #if defined(MAKOCODE_TEST_BUILD)
@@ -22195,61 +22195,6 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
     makocode::ByteBuffer pixels;
     if (!ppm_read_rgb_pixels(ppm, width_u64 * height_u64, pixels)) return false;
 
-    static const PaletteColor standard_colors[] = {
-        {255u, 255u, 255u}, {0u, 255u, 255u}, {255u, 0u, 255u},
-        {255u, 255u, 0u}, {0u, 0u, 0u}, {255u, 0u, 0u},
-        {0u, 255u, 0u}, {0u, 0u, 255u}
-    };
-    if (!compact_marker_free) {
-    u32 center_x0 = (width - MetadataTile::TILE_SIDE) / 2u;
-    u32 center_y0 = (height - MetadataTile::TILE_SIDE) / 2u;
-    u32 center_counts[sizeof(standard_colors) / sizeof(standard_colors[0])] = {};
-    for (u32 y = 0u; y < MetadataTile::TILE_SIDE; ++y) {
-        for (u32 x = 0u; x < MetadataTile::TILE_SIDE; ++x) {
-            const u8* rgb = pixels.data +
-                ((usize)(center_y0 + y) * (usize)width + center_x0 + x) * 3u;
-            for (usize color = 0u;
-                color < sizeof(standard_colors) / sizeof(standard_colors[0]);
-                ++color) {
-                if (rgb[0] == standard_colors[color].r &&
-                    rgb[1] == standard_colors[color].g &&
-                    rgb[2] == standard_colors[color].b) {
-                    ++center_counts[color];
-                }
-            }
-        }
-    }
-    u32 dominant_center_color = 0u;
-    for (usize color = 0u;
-         color < sizeof(standard_colors) / sizeof(standard_colors[0]);
-         ++color) {
-        if (center_counts[color] > dominant_center_color) {
-            dominant_center_color = center_counts[color];
-        }
-    }
-    if (!metadata_center_color_is_dominant(metadata_absent,
-                                           dominant_center_color)) return false;
-    u32 distinct_outside_colors = 0u;
-    for (usize color = 0u;
-         color < sizeof(standard_colors) / sizeof(standard_colors[0]);
-         ++color) {
-        bool found = false;
-        for (u64 pixel = 0u; pixel < total_pixels && !found; pixel += 97u) {
-            u32 x = (u32)(pixel % width);
-            u32 y = (u32)(pixel / width);
-            if (x >= center_x0 && x < center_x0 + MetadataTile::TILE_SIDE &&
-                y >= center_y0 && y < center_y0 + MetadataTile::TILE_SIDE) continue;
-            const u8* rgb = pixels.data + (usize)pixel * 3u;
-            found = rgb[0] == standard_colors[color].r &&
-                    rgb[1] == standard_colors[color].g &&
-                    rgb[2] == standard_colors[color].b;
-        }
-        if (found) ++distinct_outside_colors;
-    }
-    if (distinct_outside_colors < 2u &&
-        !(metadata_absent && mapping_overrides.palette_set)) return false;
-    }
-
     static const char* PALETTE_TEXTS[4] = {
         "White Black",
         "White Cyan Magenta Yellow",
@@ -22261,11 +22206,11 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
         ImageMappingConfig candidate_mapping = mapping_overrides;
         if (!mapping_overrides.palette_set) {
             usize palette_text_length = ascii_length(PALETTE_TEXTS[palette_attempt]);
-            if (!image_mapping_set_palette_text(candidate_mapping,
-                                                PALETTE_TEXTS[palette_attempt],
-                                                palette_text_length,
-                                                "decode") ||
-                !image_mapping_build_custom_palette(candidate_mapping, "decode")) return false;
+            image_mapping_set_palette_text(candidate_mapping,
+                                           PALETTE_TEXTS[palette_attempt],
+                                           palette_text_length,
+                                           "decode");
+            image_mapping_build_custom_palette(candidate_mapping, "decode");
         }
 
         if (metadata_absent && mapping_overrides.palette_set &&
@@ -22302,8 +22247,7 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
             if (requested_password_placement) {
                 candidate_mapping.symbol_placement_salt = locator_probe_salt;
             }
-            if (!placement.valid ||
-                !compute_fiducial_marker_mask(width, height, height, reserved_pixels,
+            if (!compute_fiducial_marker_mask(width, height, height, reserved_pixels,
                                               &reservation_mask, false, 0u, 0u, 0u) ||
                 !MetadataTile::build_payload_rank_map(width, height, placement,
                                                       marker_free_layout,
@@ -22322,7 +22266,6 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                                                       0)) return false;
             u64 group_count = payload_pixel_count / 8u;
             if (group_count == 0u || group_count > (u64)USIZE_MAX_VALUE / 4u ||
-                group_count > U64_MAX_VALUE / 32u ||
                 total_pixels > (u64)USIZE_MAX_VALUE) return false;
             usize erasure_bytes = (usize)group_count;
             makocode::ByteBuffer logical_symbols;
@@ -22339,7 +22282,7 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
             const u64* ranks = (const u64*)rank_map.data;
             for (u64 pixel = 0u; pixel < total_pixels; ++pixel) {
                 u64 rank = ranks[(usize)pixel];
-                if (rank == U64_MAX_VALUE || rank >= payload_pixel_count) continue;
+                if (rank == U64_MAX_VALUE) continue;
                 u32 color = 0u;
                 const u8* rgb = pixels.data + (usize)pixel * 3u;
                 u64 best_distance = U64_MAX_VALUE;
@@ -22638,7 +22581,6 @@ static bool ppm_insert_fiducial_grid(const makocode::ByteBuffer& input,
             int start_x = (int)(center_x - ((double)FIDUCIAL_MARKER_SIZE_PIXELS - 1.0) * 0.5);
             int start_y = (int)(center_y - ((double)FIDUCIAL_MARKER_SIZE_PIXELS - 1.0) * 0.5);
             bool overlaps_metadata_tile =
-                metadata_tile.valid &&
                 start_x < (int)(metadata_tile.x0 + MetadataTile::TILE_SIDE) &&
                 start_x + (int)FIDUCIAL_MARKER_SIZE_PIXELS > (int)metadata_tile.x0 &&
                 start_y < (int)(metadata_tile.y0 + MetadataTile::TILE_SIDE) &&
@@ -22698,9 +22640,9 @@ static bool ppm_measure_dimensions(const makocode::ByteBuffer& input,
     if (!ppm_next_token(state, &token, &token_length)) {
         return false;
     }
-    u64 height_value = 0u;
-    if (!ascii_to_u64(token, token_length, &height_value) ||
-        height_value == 0u ||
+    u64 height_value = U64_MAX_VALUE;
+    (void)ascii_to_u64(token, token_length, &height_value);
+    if (height_value == 0u ||
         height_value > (u64)0xFFFFFFFFu) {
         return false;
     }
@@ -22894,7 +22836,6 @@ bool compute_bits_per_page(const ImageMappingConfig& mapping,
                                       &temp_mask)) {
         return false;
     }
-    if (fiducial_pixels > total_pixels) return false;
     u64 usable_pixels = total_pixels - fiducial_pixels;
     bits_per_page = mapping_capacity_bits(mapping, usable_pixels);
     if (mapping.symbol_placement_salt) {
@@ -22951,7 +22892,7 @@ bool build_frame_bits(const makocode::EncoderContext& encoder,
     makocode::BitWriter frame_writer;
     const u8* payload_raw = encoder.bit_writer.data();
     for (usize byte_index = 0u; byte_index < payload_byte_count; ++byte_index) {
-        u8 byte = payload_raw ? payload_raw[byte_index] : 0u;
+        u8 byte = payload_raw[byte_index];
         u64 bits_written = (u64)byte_index * 8u;
         u64 bits_remaining = (payload_bit_count > bits_written) ? (payload_bit_count - bits_written) : 0u;
         usize chunk = (bits_remaining >= 8u) ? 8u : (usize)bits_remaining;
@@ -22962,12 +22903,12 @@ bool build_frame_bits(const makocode::EncoderContext& encoder,
     frame_bit_count = payload_bit_count;
     usize frame_bytes = frame_writer.byte_size();
     frame_bits.release();
-    if (frame_bytes && !frame_bits.ensure(frame_bytes)) {
+    if (!frame_bits.ensure(frame_bytes)) {
         return false;
     }
     const u8* raw = frame_writer.data();
     for (usize i = 0u; i < frame_bytes; ++i) {
-        frame_bits.data[i] = raw ? raw[i] : 0u;
+        frame_bits.data[i] = raw[i];
     }
     frame_bits.size = frame_bytes;
     return true;
@@ -23096,8 +23037,7 @@ static bool build_page_metadata_tile(const ImageMappingConfig& mapping,
     tile_values.overlay_selector_seed = 0u;
     if ((!tile_values.ecc_enabled && (unknown_parity_budget || overlay_erasure_budget)) ||
         (tile_values.ecc_enabled &&
-         (unknown_parity_budget > tile_values.ecc_parity ||
-          overlay_erasure_budget > tile_values.ecc_parity ||
+         (overlay_erasure_budget > tile_values.ecc_parity ||
           2u * (u32)unknown_parity_budget + (u32)overlay_erasure_budget >
               tile_values.ecc_parity))) {
         return false;
@@ -23540,16 +23480,7 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                         if (local_x >= tile_values.metadata_square_x0 &&
                             local_x < tile_values.metadata_square_x0 + tile_values.metadata_square_side &&
                             local_y >= tile_values.metadata_square_y0) {
-                            usize square_cell =
-                                (usize)(local_y - tile_values.metadata_square_y0) *
-                                    tile_values.metadata_square_side +
-                                (local_x - tile_values.metadata_square_x0);
-                            if (square_cell < tile_values.metadata_length_prefix_bits) {
-                                metadata_color = &tile_values.palette[bit];
-                            } else if (square_cell < (usize)tile_values.metadata_length_prefix_bits +
-                                                       tile_values.metadata_symbol_count) {
-                                metadata_color = &tile_values.palette[bit];
-                            }
+                            metadata_color = &tile_values.palette[bit];
                         }
                         const PaletteColor& color = direct_color ? *direct_color : *metadata_color;
                         rgb[0] = color.r;
