@@ -23035,13 +23035,6 @@ static bool build_page_metadata_tile(const ImageMappingConfig& mapping,
     tile_values.overlay_erasure_budget = overlay_erasure_budget;
     tile_values.overlay_selector_present = overlay_erasure_budget > 0u;
     tile_values.overlay_selector_seed = 0u;
-    if ((!tile_values.ecc_enabled && (unknown_parity_budget || overlay_erasure_budget)) ||
-        (tile_values.ecc_enabled &&
-         (overlay_erasure_budget > tile_values.ecc_parity ||
-          2u * (u32)unknown_parity_budget + (u32)overlay_erasure_budget >
-              tile_values.ecc_parity))) {
-        return false;
-    }
     if (!MetadataTile::derive_schema_payload_layout(tile_values) ||
         tile_values.page_bits > frame_bit_count) {
         return false;

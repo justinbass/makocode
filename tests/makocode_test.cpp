@@ -9494,6 +9494,46 @@ static std::vector<TestCase> build_cases() {
         require(allocation_count == 1ul && failed_allocation_size != 0ul,
                 id + ": fault injection did not reach the bit-writer allocation");
     }});
+    cases.push_back({"1006_build_frame_preserves_partial_final_byte","Frame construction preserves a partial final byte and clears unused padding bits",[](const fs::path&){
+        const std::string id = "1006_build_frame_preserves_partial_final_byte";
+        makocode::EncoderContext encoder;
+        require(encoder.bit_writer.write_bits(0x5u, 3u),
+                id + ": could not build a three-bit input frame");
+        encoder.bit_writer.buffer.data[0] |= 0xA0u;
+        makocode::ByteBuffer frame_bits;
+        u64 frame_bit_count = 0u;
+        require(build_frame_bits(encoder, frame_bits, frame_bit_count),
+                id + ": frame construction failed");
+        require(frame_bit_count == 3u && frame_bits.size == 1u &&
+                    frame_bits.data[0] == 0x05u,
+                id + ": partial bits or zeroed padding were not preserved");
+    }});
+    cases.push_back({"1007_build_frame_wipes_secure_output_before_reuse","Frame construction wipes an existing secure output buffer before releasing it",[](const fs::path&){
+        const std::string id = "1007_build_frame_wipes_secure_output_before_reuse";
+        makocode::EncoderContext encoder;
+        require(encoder.bit_writer.write_bits(0x5u, 3u),
+                id + ": could not build a three-bit input frame");
+        makocode::ByteBuffer frame_bits(true);
+        require(frame_bits.push(0x31u),
+                id + ": could not allocate secure output buffer");
+        const usize old_capacity = frame_bits.capacity;
+        std::memset(frame_bits.data, 0xA5, old_capacity);
+        frame_bits.data[0] = 0x31u;
+        watch_platform_free_pointer = frame_bits.data;
+        watch_platform_free_count = 0ul;
+        watch_platform_free_zero_size = old_capacity;
+        watch_platform_free_was_zero = false;
+        u64 frame_bit_count = 0u;
+        bool built = build_frame_bits(encoder, frame_bits, frame_bit_count);
+        unsigned long wipe_free_count = watch_platform_free_count;
+        bool old_buffer_was_wiped = watch_platform_free_was_zero;
+        watch_platform_free_pointer = nullptr;
+        watch_platform_free_zero_size = 0u;
+        require(built && frame_bit_count == 3u && frame_bits.size == 1u &&
+                    frame_bits.data[0] == 0x05u && wipe_free_count == 1ul &&
+                    old_buffer_was_wiped,
+                id + ": prior secure output storage was not wiped before reuse");
+    }});
     cases.push_back({"0237_page_filename_rejects_suffix_allocation_failure","Page filename construction rejects component allocation failures",[](const fs::path&){
         const std::string id = "0237_page_filename_rejects_suffix_allocation_failure";
         std::string timestamp(120u, 't');
@@ -19588,6 +19628,34 @@ static std::vector<TestCase> build_cases() {
         require(archive_is_well_formed(archive),
                 "0921: valid empty raw stream was rejected without a callback");
     }});
+    cases.push_back({"1004_complete_raw_stream_callback_failure","Complete raw-stream parsing propagates callback failure",[](const fs::path&){
+        const u8 payload[] = {'r', 'a', 'w'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(payload)) &&
+                    archive_append_bytes(archive.entries, payload, sizeof(payload)),
+                "1004: raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), "1004: raw archive finalization failed");
+        struct RawVisit {
+            unsigned int calls;
+            bool valid_entry;
+        } visit = {0u, false};
+        auto reject_callback = [](u8 entry_type, const char* path, usize path_length,
+                                  const u8* data, usize length, u64, void* context) -> bool {
+            RawVisit* state = (RawVisit*)context;
+            ++state->calls;
+            state->valid_entry = entry_type == 2u && path == (const char*)0 &&
+                                 path_length == 0u && data != (const u8*)0 &&
+                                 length == 3u && data[0] == 'r' &&
+                                 data[1] == 'a' && data[2] == 'w';
+            return false;
+        };
+        require(!archive_parse(archive.buffer, reject_callback, &visit, (u64*)0),
+                "1004: parser accepted a complete raw-stream callback rejection");
+        require(visit.calls == 1u && visit.valid_entry,
+                "1004: complete raw-stream callback received invalid data");
+    }});
     cases.push_back({"0621_archive_partial_nonzero_padding","Partial archive parsing retains an entry before nonzero trailing padding",[](const fs::path&){
         makocode::BitWriter archive_bits;
         require(MetadataTile::write_compact_u64(archive_bits, 1u) &&
@@ -19689,6 +19757,26 @@ static std::vector<TestCase> build_cases() {
                                &directory_callback_called, (u64*)0) &&
                     directory_callback_called,
                 "0494: archive parser ignored a directory callback failure");
+    }});
+    cases.push_back({"1001_archive_callback_failure_stops_later_entries","Archive parser stops after a callback rejects an entry",[](const fs::path&){
+        const u8 first_payload[] = {'a'};
+        const u8 second_payload[] = {'b'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    archive_add_file(archive, "first.bin", first_payload, sizeof(first_payload)) &&
+                    archive_add_file(archive, "second.bin", second_payload, sizeof(second_payload)) &&
+                    archive_finalize(archive),
+                "1001: archive setup failed");
+        unsigned int callback_calls = 0u;
+        auto reject_entry = [](u8, const char*, usize, const u8*, usize,
+                               u64, void* context) -> bool {
+            ++*(unsigned int*)context;
+            return false;
+        };
+        require(!archive_parse(archive.buffer, reject_entry, &callback_calls, (u64*)0),
+                "1001: archive parser accepted a callback rejection");
+        require(callback_calls == 1u,
+                "1001: archive parser invoked the callback after its first rejection");
     }});
     cases.push_back({"0913_archive_entry_count_output","Archive parser reports the encoded entry count",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -20752,6 +20840,26 @@ static std::vector<TestCase> build_cases() {
                     std::string(reinterpret_cast<const char*>(contents), sizeof(contents)),
                 id + ": child extraction changed raw payload bytes");
     }});
+    cases.push_back({"1000_archive_raw_stream_creates_nested_output_dirs","Raw archive extraction creates a missing nested output directory",[](const fs::path&){
+        const std::string id = "1000_archive_raw_stream_creates_nested_output_dirs";
+        fs::path work = make_work_dir(id);
+        fs::path output = work / "missing" / "nested";
+        const u8 contents[] = {'n', 'e', 's', 't', 'e', 'd'};
+        ArchiveBuildContext archive;
+        require(archive_init(archive) &&
+                    MetadataTile::write_compact_u64(archive.entries, sizeof(contents)) &&
+                    archive_append_bytes(archive.entries, contents, sizeof(contents)),
+                id + ": raw archive setup failed");
+        archive.raw_stream = true;
+        require(archive_finalize(archive), id + ": raw archive finalization failed");
+        require(!fs::exists(output), id + ": nested output path already exists");
+        require(unpack_archive_to_directory(archive.buffer, output.c_str()),
+                id + ": extraction failed to create a missing nested output path");
+        require(fs::is_directory(output), id + ": extraction did not create the nested directory");
+        require(read_file(output / "payload.bin") ==
+                    std::string(reinterpret_cast<const char*>(contents), sizeof(contents)),
+                id + ": extraction changed the raw payload");
+    }});
     cases.push_back({"0192_archive_raw_stream_symlink_output","Anonymous archive payload rejects a symlinked output root",[](const fs::path&){
         const std::string id = "0192_archive_raw_stream_symlink_output";
         fs::path work = make_work_dir(id);
@@ -20973,17 +21081,21 @@ static std::vector<TestCase> build_cases() {
         require(!ensure_parent_directories(""),
                 "0157: empty file path was accepted");
     }});
-    cases.push_back({"0158_directory_tree_allocation_failure","Directory tree creation reports allocation failure",[](const fs::path&){
+    cases.push_back({"0158_directory_tree_allocation_failure","Directory tree creation reports allocation failure without creating directories",[](const fs::path&){
+        const std::string id = "0158_directory_tree_allocation_failure";
+        fs::path output = make_work_dir(id) / "output" / "subdirectory";
         minify_allocation_count = 0ul;
         minify_allocation_failure_size = 0ul;
         minify_allocation_failure_at = 1ul;
-        bool created = ensure_directory_tree("output/subdirectory");
+        bool created = ensure_directory_tree(output.c_str());
         unsigned long failed_allocation_size = minify_allocation_failure_size;
         minify_allocation_failure_at = 0ul;
         require(failed_allocation_size != 0ul,
                 "0158: selected path allocation did not fail");
         require(!created,
                 "0158: directory tree succeeded after allocation failed");
+        require(!fs::exists(output.parent_path()),
+                "0158: directory tree created a path after its buffer allocation failed");
     }});
     cases.push_back({"0159_directory_tree_creation_failure","Directory tree creation reports a filesystem failure",[](const fs::path&){
         const std::string id = "0159_directory_tree_creation_failure";
@@ -21244,6 +21356,109 @@ static std::vector<TestCase> build_cases() {
         require(!archive_parse(archive, callback, &visited_entries,
                                (u64*)0, true) && visited_entries == 0u,
                 "0933: partial parsing accepted a truncated first file-size header");
+    }});
+    cases.push_back({"1002_archive_partial_preserves_prefix_after_invalid_file_size_code","Partial archive parsing retains earlier entries after an invalid file-size code",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'b', 8u) &&
+                    archive_bits.write_bits(6u, 3u),
+                "1002: malformed file-size archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "1002: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        std::vector<std::string> visited_paths;
+        auto callback = [](u8, const char* path, usize path_length,
+                           const u8*, usize, u64, void* context) -> bool {
+            std::vector<std::string>* paths = (std::vector<std::string>*)context;
+            paths->emplace_back(path, path_length);
+            return true;
+        };
+        require(archive_parse(archive, callback, &visited_paths, (u64*)0, true) &&
+                    visited_paths.size() == 1u && visited_paths[0] == "a",
+                "1002: partial parsing did not retain only the valid prefix");
+        visited_paths.clear();
+        require(!archive_parse(archive, callback, &visited_paths, (u64*)0, false) &&
+                    visited_paths.size() == 1u && visited_paths[0] == "a",
+                "1002: strict parsing accepted an invalid compact file-size code");
+    }});
+    cases.push_back({"1003_archive_partial_rejects_later_path_allocation_failure","Partial archive parsing rejects a later path allocation failure",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bit(1u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'b', 8u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'x', 8u),
+                "1003: archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "1003: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        std::vector<std::string> visited_paths;
+        auto callback = [](u8, const char* path, usize path_length,
+                           const u8*, usize, u64, void* context) -> bool {
+            std::vector<std::string>* paths = (std::vector<std::string>*)context;
+            paths->emplace_back(path, path_length);
+            return true;
+        };
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 2ul;
+        bool parsed = archive_parse(archive, callback, &visited_paths, (u64*)0, true);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!parsed && failed_size != 0ul,
+                "1003: partial parsing accepted a failed later path allocation");
+        require(visited_paths.size() == 1u && visited_paths[0] == "a",
+                "1003: parser invoked the callback after the later path allocation failed");
+    }});
+    cases.push_back({"1005_archive_partial_rejects_later_file_allocation_failure","Partial archive parsing rejects a later file-buffer allocation failure",[](const fs::path&){
+        makocode::BitWriter archive_bits;
+        require(MetadataTile::write_compact_u64(archive_bits, 2u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'a', 8u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'x', 8u) &&
+                    archive_bits.write_bit(0u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'b', 8u) &&
+                    MetadataTile::write_compact_u64(archive_bits, 1u) &&
+                    archive_bits.write_bits((u8)'y', 8u),
+                "1005: archive setup failed");
+        makocode::ByteBuffer archive;
+        require(archive.ensure(archive_bits.byte_size()),
+                "1005: archive allocation failed");
+        archive.size = archive_bits.byte_size();
+        memcpy(archive.data, archive_bits.data(), archive.size);
+        std::vector<std::string> visited_paths;
+        auto callback = [](u8, const char* path, usize path_length,
+                           const u8*, usize, u64, void* context) -> bool {
+            std::vector<std::string>* paths = (std::vector<std::string>*)context;
+            paths->emplace_back(path, path_length);
+            return true;
+        };
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = 4ul;
+        bool parsed = archive_parse(archive, callback, &visited_paths, (u64*)0, true);
+        unsigned long failed_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(!parsed && failed_size != 0ul,
+                "1005: partial parsing accepted a failed later file-buffer allocation");
+        require(visited_paths.size() == 1u && visited_paths[0] == "a",
+                "1005: parser invoked the callback after the later file-buffer allocation failed");
     }});
     cases.push_back({"0163_archive_partial_truncated_path","Partial archive parsing retains earlier entries when a path is truncated",[](const fs::path&){
         makocode::BitWriter archive_bits;
@@ -26948,6 +27163,8 @@ int main(int argc, char** argv) {
                        test.id == "0494_archive_entry_callback_failure" ||
                        test.id == "0495_archive_file_buffer_allocation_failure" ||
                        test.id == "0498_archive_path_buffer_allocation_failure" ||
+                       test.id == "1003_archive_partial_rejects_later_path_allocation_failure" ||
+                       test.id == "1005_archive_partial_rejects_later_file_allocation_failure" ||
                        test.id == "0890_archive_raw_stream_allocation_failure" ||
                        test.id == "0170_archive_rejects_fifo_input" ||
                        test.id == "0422_border_dirt_handles_temporary_allocation_failures" ||
