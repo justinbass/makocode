@@ -22143,6 +22143,10 @@ static bool marker_free_salt_prefix_available(usize ranked_dot_count) {
 }
 #endif
 
+static bool allocation_byte_count_is_valid(u64 count,
+                                           u64 bytes_per_item,
+                                           u64 size_limit);
+
 bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                                               const ImageMappingConfig& mapping_overrides,
                                               bool metadata_absent,
@@ -22265,8 +22269,11 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                                                       candidate_mapping.symbol_placement_salt,
                                                       0)) return false;
             u64 group_count = payload_pixel_count / 8u;
-            if (group_count == 0u || group_count > (u64)USIZE_MAX_VALUE / 4u ||
-                total_pixels > (u64)USIZE_MAX_VALUE) return false;
+            if (group_count == 0u ||
+                !allocation_byte_count_is_valid(group_count, 4u,
+                                                (u64)USIZE_MAX_VALUE) ||
+                !allocation_byte_count_is_valid(total_pixels, 1u,
+                                                (u64)USIZE_MAX_VALUE)) return false;
             usize erasure_bytes = (usize)group_count;
             makocode::ByteBuffer logical_symbols;
             if (!logical_symbols.ensure((usize)total_pixels) ||
@@ -22420,7 +22427,15 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                     ? &salted_password_context : 0;
             candidate_mapping.scatter_payload = marker_free_salt_decoded
                 ? decoded_salt_scatter : requested_scatter;
-            if (!MetadataTile::build_payload_rank_map(
+#ifdef MAKOCODE_TEST_BUILD
+            extern bool makocode_test_fail_marker_free_final_rank_map;
+            bool final_rank_map_allowed =
+                !makocode_test_fail_marker_free_final_rank_map;
+#else
+            bool final_rank_map_allowed = true;
+#endif
+            if (!final_rank_map_allowed ||
+                !MetadataTile::build_payload_rank_map(
                     width, height, placement, marker_free_layout,
                     reservation_mask.data, reservation_mask.size, rank_map,
                     payload_pixel_count, marker_free_salt_decoded,
@@ -22438,7 +22453,8 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
             makocode::ByteBuffer physical_erasures;
             if (!physical_erasures.append_bytes(frame_erasures_out.data,
                                                frame_erasures_out.size)) return false;
-            if (stream_group_count > (u64)USIZE_MAX_VALUE / 4u ||
+            if (!allocation_byte_count_is_valid(stream_group_count, 4u,
+                                                (u64)USIZE_MAX_VALUE) ||
                 !frame_bits_out.ensure((usize)stream_group_count * 4u)) return false;
             frame_bits_out.size = (usize)stream_group_count * 4u;
             frame_erasures_out.size = (usize)stream_group_count;
@@ -22821,6 +22837,16 @@ static bool build_page_metadata_tile(const ImageMappingConfig& mapping,
                                     PaletteColor& tile_light,
                                     PaletteColor& tile_dark);
 
+static bool page_capacity_is_valid(u64 bits_per_page) {
+    return bits_per_page != 0u && bits_per_page != U64_MAX_VALUE;
+}
+
+static bool allocation_byte_count_is_valid(u64 count,
+                                           u64 bytes_per_item,
+                                           u64 size_limit) {
+    return bytes_per_item != 0u && count <= size_limit / bytes_per_item;
+}
+
 bool compute_bits_per_page(const ImageMappingConfig& mapping,
                                   u32 width_pixels,
                                   u32 height_pixels,
@@ -22843,7 +22869,7 @@ bool compute_bits_per_page(const ImageMappingConfig& mapping,
         if (bits_per_page <= salt_prefix_bits) return false;
         bits_per_page -= salt_prefix_bits;
     }
-    if (bits_per_page == 0u || bits_per_page == U64_MAX_VALUE) return false;
+    if (!page_capacity_is_valid(bits_per_page)) return false;
     return true;
 }
 
@@ -22894,7 +22920,7 @@ bool build_frame_bits(const makocode::EncoderContext& encoder,
     for (usize byte_index = 0u; byte_index < payload_byte_count; ++byte_index) {
         u8 byte = payload_raw[byte_index];
         u64 bits_written = (u64)byte_index * 8u;
-        u64 bits_remaining = (payload_bit_count > bits_written) ? (payload_bit_count - bits_written) : 0u;
+        u64 bits_remaining = payload_bit_count - bits_written;
         usize chunk = (bits_remaining >= 8u) ? 8u : (usize)bits_remaining;
         if (!frame_writer.write_bits((u64)byte, chunk)) {
             return false;

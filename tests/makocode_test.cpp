@@ -67,6 +67,7 @@ bool makocode_test_force_unsupported_payload_format=false;
 bool makocode_test_force_default_palette_profile=false;
 bool makocode_test_fail_fit_metadata_tile_build=false;
 bool makocode_test_fail_later_page_metadata_tile_build=false;
+bool makocode_test_fail_marker_free_final_rank_map=false;
 unsigned int makocode_test_later_page_metadata_tile_failures=0u;
 uint64_t makocode_test_output_pixel_count_override=0u;
 uint64_t makocode_test_page_palette_capacity_limit=0u;
@@ -8912,6 +8913,19 @@ static std::vector<TestCase> build_cases() {
                          const char palette_text[] =
                              "#FF0000 #0000FF #FFFFFF #000000";
                          ImageMappingConfig mapping;
+                         u64 max_capacity_groups = U64_MAX_VALUE / 32u;
+                         u64 max_capacity_pixels = max_capacity_groups * 8u + 7u;
+                         u64 overflow_capacity_pixels = (max_capacity_groups + 1u) * 8u;
+                         require(page_capacity_is_valid(32u) &&
+                                     !page_capacity_is_valid(0u) &&
+                                     !page_capacity_is_valid(U64_MAX_VALUE),
+                                 id + ": page capacity validity accepted an invalid sentinel");
+                         require(mapping_capacity_bits(mapping, max_capacity_pixels) ==
+                                     max_capacity_groups * 32u,
+                                 id + ": capacity saturated below the overflow boundary");
+                         require(mapping_capacity_bits(mapping, overflow_capacity_pixels) ==
+                                     U64_MAX_VALUE,
+                                 id + ": capacity overflow did not saturate");
                          require(image_mapping_set_palette_text(
                                      mapping, palette_text,
                                      sizeof(palette_text) - 1u, "test") &&
@@ -9088,6 +9102,12 @@ static std::vector<TestCase> build_cases() {
                      [](const fs::path& work) {
                          const std::string id =
                              "0653_render_rejects_invalid_symbol_palette_profile";
+                         const PaletteColor* gray_palette = nullptr;
+                         u32 gray_palette_size = 0u;
+                         require(palette_for_mode(1u, gray_palette,
+                                                  gray_palette_size) &&
+                                     gray_palette && gray_palette_size == 2u,
+                                 id + ": grayscale palette mode was unavailable");
                          ImageMappingConfig mapping;
                          mapping.color_channels = 0u;
                          makocode::EccSummary summary;
@@ -14444,6 +14464,10 @@ static std::vector<TestCase> build_cases() {
         makocode::ByteBuffer input;
         std::string header = "P6\n25 25\n255\n";
         std::vector<u8> pixels((usize)width * height * 3u, 255u);
+        usize ambiguous_pixel = ((usize)12u * width + 12u) * 3u;
+        pixels[ambiguous_pixel] = 128u;
+        pixels[ambiguous_pixel + 1u] = 128u;
+        pixels[ambiguous_pixel + 2u] = 128u;
         require(input.append_ascii(header.c_str()) &&
                     input.append_bytes(pixels.data(), pixels.size()),
                 id + ": could not build the small PPM fixture");
@@ -14452,15 +14476,51 @@ static std::vector<TestCase> build_cases() {
         makocode::ByteBuffer frame, erasures;
         u64 frame_bits = 0u, page_capacity = 0u;
         PpmParserState state;
+        state.has_page_index = true;
+        state.page_index_value = 99u;
+        state.has_bits = true;
+        state.bits_value = 777u;
+        state.has_page_count = true;
+        state.page_count_value = 444u;
         MetadataTile::Values values;
+        values.page_bits = 123u;
+        values.page_count = 456u;
+        values.encoded_metadata_size = 789u;
         makocode::PaletteSymbolPageSalt salt;
         bool decoded = recover_metadata_free_single_page(
             input, mapping, true, frame, erasures, frame_bits, page_capacity,
             state, values, &salt);
         g_fiducial_defaults.spacing_pixels = old_spacing;
+        bool saw_ambiguous_erasure = false;
+        for (usize group = 0u; group < erasures.size; ++group) {
+            if (erasures.data[group]) saw_ambiguous_erasure = true;
+        }
         require(decoded && frame_bits > 0u && page_capacity > 0u &&
-                    !salt.available,
+                    saw_ambiguous_erasure &&
+                    !salt.available && values.schema_version == MetadataTile::TILE_SCHEMA_VERSION &&
+                    values.page_bits == 0u && values.page_count == 0u &&
+                    values.encoded_metadata_size == 0u &&
+                    !state.has_page_index && state.page_index_value == 0u &&
+                    !state.has_bits && state.bits_value == 0u &&
+                    !state.has_page_count && state.page_count_value == 0u &&
+                    state.has_page_width_pixels && state.page_width_pixels_value == width &&
+                    state.has_page_height_pixels && state.page_height_pixels_value == height,
                 id + ": small page did not fall back to unsalted decoding");
+        makocode::ByteBuffer failed_frame, failed_erasures;
+        u64 failed_frame_bits = 99u, failed_page_capacity = 99u;
+        PpmParserState failed_state;
+        MetadataTile::Values failed_values;
+        g_fiducial_defaults.spacing_pixels = 0u;
+        makocode_test_fail_marker_free_final_rank_map = true;
+        bool failed_decode = recover_metadata_free_single_page(
+            input, mapping, true, failed_frame, failed_erasures,
+            failed_frame_bits, failed_page_capacity, failed_state,
+            failed_values, nullptr);
+        makocode_test_fail_marker_free_final_rank_map = false;
+        g_fiducial_defaults.spacing_pixels = old_spacing;
+        require(!failed_decode && failed_frame_bits == 0u &&
+                    failed_page_capacity == 0u,
+                id + ": final rank-map failure was not propagated");
     }});
     cases.push_back({"0669_wide_short_marker_free_page_skips_salt_probe","Wide marker-free pages shorter than the metadata tile skip salt probing",[](const fs::path&){
         const std::string id = "0669_wide_short_marker_free_page_skips_salt_probe";
@@ -14734,6 +14794,15 @@ static std::vector<TestCase> build_cases() {
                            baseline_erasures.size) == 0,
                 id + ": failed salt probing changed the recovered frame or erasures");
     }});
+    cases.push_back({"0672_allocation_byte_count_rejects_32_bit_overflow","Allocation byte-count guards reject overflow under a simulated 32-bit size limit",[](const fs::path&){
+        const u64 simulated_size_max = 0xFFFFFFFFu;
+        require(allocation_byte_count_is_valid(simulated_size_max / 4u, 4u,
+                                               simulated_size_max) &&
+                    !allocation_byte_count_is_valid(simulated_size_max / 4u + 1u,
+                                                    4u, simulated_size_max) &&
+                    !allocation_byte_count_is_valid(1u, 0u, simulated_size_max),
+                "0672: allocation byte-count overflow guard accepted an invalid size");
+    }});
     cases.push_back({"0293_marker_free_decode_propagates_rank_map_allocation_failure","Marker-free decoding propagates rank-map allocation failures",[](const fs::path&){
         const std::string id = "0293_marker_free_decode_propagates_rank_map_allocation_failure";
         const u32 width = 25u, height = 25u;
@@ -14755,12 +14824,35 @@ static std::vector<TestCase> build_cases() {
                 id + ": could not build the small PPM fixture");
         u32 old_spacing = g_fiducial_defaults.spacing_pixels;
         g_fiducial_defaults.spacing_pixels = 0u;
+        bool previous_record_allocations = record_platform_allocation_sizes;
+        record_platform_allocation_sizes = true;
+        platform_allocation_sizes.clear();
+        minify_allocation_count = 0ul;
+        makocode::ByteBuffer baseline_symbols, baseline_symbol_erasures;
+        u64 baseline_symbol_bits = 0u, baseline_symbol_capacity = 0u;
+        PpmParserState baseline_symbol_state;
+        MetadataTile::Values baseline_symbol_values;
+        bool baseline_symbols_decoded = recover_metadata_free_single_page(
+            input, mapping, true, baseline_symbols, baseline_symbol_erasures,
+            baseline_symbol_bits, baseline_symbol_capacity, baseline_symbol_state,
+            baseline_symbol_values, nullptr);
+        std::vector<size_t> decode_allocation_sizes = platform_allocation_sizes;
+        record_platform_allocation_sizes = previous_record_allocations;
+        require(baseline_symbols_decoded,
+                id + ": allocation-traced control recovery failed");
+        size_t logical_symbols_allocation_size = 64u;
+        while (logical_symbols_allocation_size < (size_t)width * height) {
+            logical_symbols_allocation_size *= 2u;
+        }
         bool found_rank_map_allocation_failure = false;
-        for (unsigned long failure_at = 1ul; failure_at <= 64ul &&
-             !found_rank_map_allocation_failure; ++failure_at) {
+        bool accepted_rank_map_allocation_failure = false;
+        unsigned long rank_map_bytes = (unsigned long)width * height * sizeof(u64);
+        for (usize index = 0u; index < decode_allocation_sizes.size(); ++index) {
+            if (decode_allocation_sizes[index] < rank_map_bytes ||
+                decode_allocation_sizes[index] >= rank_map_bytes * 2ul) continue;
             minify_allocation_count = 0ul;
             minify_allocation_failure_size = 0ul;
-            minify_allocation_failure_at = failure_at;
+            minify_allocation_failure_at = (unsigned long)(index + 1u);
             makocode::ByteBuffer frame, erasures;
             u64 frame_bits = 0u, page_capacity = 0u;
             PpmParserState state;
@@ -14770,17 +14862,42 @@ static std::vector<TestCase> build_cases() {
                 page_capacity, state, values, nullptr);
             unsigned long failure_size = minify_allocation_failure_size;
             minify_allocation_failure_at = 0ul;
-            unsigned long rank_map_bytes = (unsigned long)width * height *
-                                           sizeof(u64);
-            if (!decoded && failure_size >= rank_map_bytes &&
+            if (failure_size >= rank_map_bytes &&
                 failure_size < rank_map_bytes * 2ul) {
                 found_rank_map_allocation_failure = true;
+                if (decoded) accepted_rank_map_allocation_failure = true;
             }
+        }
+        bool found_symbol_sized_allocation = false;
+        bool accepted_symbol_sized_allocation_failure = false;
+        for (usize index = 0u; index < decode_allocation_sizes.size(); ++index) {
+            if (decode_allocation_sizes[index] != logical_symbols_allocation_size) continue;
+            found_symbol_sized_allocation = true;
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_failure_at = (unsigned long)(index + 1u);
+            makocode::ByteBuffer failed_symbols, failed_symbol_erasures;
+            u64 failed_symbol_bits = 0u, failed_symbol_capacity = 0u;
+            PpmParserState failed_symbol_state;
+            MetadataTile::Values failed_symbol_values;
+            bool failed_symbols_decoded = recover_metadata_free_single_page(
+                input, mapping, true, failed_symbols, failed_symbol_erasures,
+                failed_symbol_bits, failed_symbol_capacity, failed_symbol_state,
+                failed_symbol_values, nullptr);
+            if (minify_allocation_failure_size == logical_symbols_allocation_size &&
+                failed_symbols_decoded) {
+                accepted_symbol_sized_allocation_failure = true;
+            }
+            minify_allocation_failure_at = 0ul;
         }
         minify_allocation_failure_at = 0ul;
         g_fiducial_defaults.spacing_pixels = old_spacing;
-        require(found_rank_map_allocation_failure,
-                id + ": could not target the payload rank-map allocation");
+        require(found_rank_map_allocation_failure &&
+                    !accepted_rank_map_allocation_failure,
+                id + ": rank-map allocation failure was accepted");
+        require(found_symbol_sized_allocation &&
+                    !accepted_symbol_sized_allocation_failure,
+                id + ": symbol-sized allocation failure was accepted");
     }});
     cases.push_back({"0667_marker_free_decode_propagates_fallback_rank_map_allocation_failure","Marker-free decoding propagates fallback rank-map allocation failures",[](const fs::path&){
         const std::string id =
@@ -20665,6 +20782,35 @@ static std::vector<TestCase> build_cases() {
         require(read_file(close_diagnostics) ==
                     "decode: failed to write file " + (close_output / "blocked.txt").string() + "\n",
                 "0149: archive output close failure diagnostic was missing or incorrect");
+        fs::path write_output = work / "write_output";
+        fs::path write_diagnostics = work / "decode_write_error.txt";
+        fs::create_directories(write_output);
+        saved_stderr = dup(STDERR_FILENO);
+        diagnostic_fd = open(write_diagnostics.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                "0149: could not capture write failure diagnostics");
+        makocode_test_quiet_stderr = false;
+        require(dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                "0149: could not redirect write failure diagnostics");
+        close(diagnostic_fd);
+        const char* prior_write_hook = ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE");
+        bool had_write_hook = prior_write_hook != nullptr;
+        std::string saved_write_hook = had_write_hook ? prior_write_hook : "";
+        require(::setenv("MAKOCODE_TEST_FAIL_FILE_WRITE", "1", 1) == 0,
+                "0149: could not enable file write failure injection");
+        bool write_extracted = unpack_archive_to_directory(archive.buffer, write_output.c_str());
+        if (had_write_hook) ::setenv("MAKOCODE_TEST_FAIL_FILE_WRITE", saved_write_hook.c_str(), 1);
+        else ::unsetenv("MAKOCODE_TEST_FAIL_FILE_WRITE");
+        restore_stderr_status = dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+        makocode_test_quiet_stderr = was_quiet;
+        require(restore_stderr_status >= 0,
+                "0149: could not restore stderr after file write failure");
+        require(!write_extracted,
+                "0149: extraction succeeded after the output write failed");
+        require(read_file(write_diagnostics) ==
+                    "decode: failed to write file " + (write_output / "blocked.txt").string() + "\n",
+                "0149: archive output write failure diagnostic was missing or incorrect");
     }});
     cases.push_back({"0150_archive_parent_symlink_race","Archive extraction rejects a parent directory replaced by a symlink",[](const fs::path&){
         const std::string id = "0150_archive_parent_symlink_race";
@@ -27023,6 +27169,7 @@ int main(int argc, char** argv) {
                        test.id == "0509_affine_search_recovers_anisotropic_centered_scan") {
                 main_thread_cases.push_back(&test);
             } else if (test.id == "0118_decode_partial_tag_scan" ||
+                       test.id == "0149_archive_file_write_failure" ||
                        test.id == "0144_metadata_page_layout_alloc_failure" ||
                        test.id == "0145_metadata_fiducial_mask_alloc_failure" ||
                        test.id == "0150_archive_parent_symlink_race" ||
