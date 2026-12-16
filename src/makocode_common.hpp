@@ -161,7 +161,7 @@ struct ByteBuffer {
     usize capacity;
     bool  clear_on_release;
 
-    explicit ByteBuffer(bool clear_contents = false)
+    explicit ByteBuffer(bool clear_contents = false) noexcept
         : data(0), size(0), capacity(0), clear_on_release(clear_contents) {}
 
     ~ByteBuffer() {
@@ -1397,7 +1397,7 @@ struct Values {
         u32 palette_count;
         PaletteColor palette[MAX_CUSTOM_PALETTE_COLORS];
 
-        Values()
+        Values() noexcept
             : schema_version(TILE_SCHEMA_VERSION),
               encoded_tag(0u),
               encoded_metadata_size(0u),
@@ -2002,7 +2002,7 @@ bool arguments_request_help(int arg_count, char** args);
 namespace MetadataTile {
 using namespace makocode;
 Placement compute_center_tile_placement(u32 width_pixels,
-                                                   u32 data_height_pixels);
+                                                   u32 data_height_pixels) noexcept;
 } // namespace MetadataTile
 
 namespace MetadataTile {

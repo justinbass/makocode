@@ -1,5 +1,8 @@
 #include "makocode_common.hpp"
 #include <stdint.h>
+#ifdef MAKOCODE_TEST_BUILD
+#include <new>
+#endif
 /*
  * Shared implementation for MakoCode codecs, archive handling, and image
  * processing.
@@ -9396,7 +9399,7 @@ namespace MetadataTile {
 
 
     Placement compute_center_tile_placement(u32 width_pixels,
-                                                   u32 data_height_pixels) {
+                                                   u32 data_height_pixels) noexcept {
         Placement placement;
         if (!width_pixels || !data_height_pixels) {
             return placement;
@@ -22251,23 +22254,30 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
             if (requested_password_placement) {
                 candidate_mapping.symbol_placement_salt = locator_probe_salt;
             }
-            if (!compute_fiducial_marker_mask(width, height, height, reserved_pixels,
-                                              &reservation_mask, false, 0u, 0u, 0u) ||
-                !MetadataTile::build_payload_rank_map(width, height, placement,
-                                                      marker_free_layout,
-                                                      reservation_mask.data,
-                                                      reservation_mask.size,
-                                                      rank_map,
-                                                      payload_pixel_count,
-                                                      requested_password_placement,
-                                                      candidate_mapping.symbol_placement_seed,
-                                                      0,
-                                                      candidate_mapping.scatter_payload,
-                                                      candidate_mapping.symbol_placement_password_context
-                                                          ? candidate_mapping.symbol_placement_password_context->shuffle_key()
-                                                          : 0,
-                                                      candidate_mapping.symbol_placement_salt,
-                                                      0)) return false;
+            bool initial_rank_map_ready = false;
+#ifdef MAKOCODE_TEST_BUILD
+            try {
+#endif
+                initial_rank_map_ready =
+                    compute_fiducial_marker_mask(width, height, height,
+                                                 reserved_pixels, &reservation_mask,
+                                                 false, 0u, 0u, 0u) &&
+                    MetadataTile::build_payload_rank_map(
+                        width, height, placement, marker_free_layout,
+                        reservation_mask.data, reservation_mask.size, rank_map,
+                        payload_pixel_count, requested_password_placement,
+                        candidate_mapping.symbol_placement_seed, 0,
+                        candidate_mapping.scatter_payload,
+                        candidate_mapping.symbol_placement_password_context
+                            ? candidate_mapping.symbol_placement_password_context->shuffle_key()
+                            : 0,
+                        candidate_mapping.symbol_placement_salt, 0);
+#ifdef MAKOCODE_TEST_BUILD
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+#endif
+            if (!initial_rank_map_ready) return false;
             u64 group_count = payload_pixel_count / 8u;
             if (group_count == 0u ||
                 !allocation_byte_count_is_valid(group_count, 4u,
@@ -22343,10 +22353,18 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                     write_le_u32(code_symbols.data + (usize)symbol * 4u, value);
                     salt_erasures.data[symbol] = erased ? 1u : 0u;
                 }
-                return makocode::palette_symbol_decode_page_salt(
-                    profile, code_symbols, salt_erasures, 1u, 1u, decoded, 0);
+#ifdef MAKOCODE_TEST_BUILD
+                try {
+#endif
+                    return makocode::palette_symbol_decode_page_salt(
+                        profile, code_symbols, salt_erasures, 1u, 1u, decoded, 0);
+#ifdef MAKOCODE_TEST_BUILD
+                } catch (const std::bad_alloc&) {
+                    return false;
+                }
+#endif
             };
-            auto place_marker_free_symbols = [&]() -> bool {
+            auto place_marker_free_symbols = [&]() noexcept -> bool {
                 memset(ranked_dots.data, 0, ranked_dots.size);
                 memset(frame_erasures_out.data, 0, frame_erasures_out.size);
                 const u64* current_ranks = (const u64*)rank_map.data;
@@ -22380,15 +22398,23 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                          ++scatter_attempt) {
                         candidate_mapping.scatter_payload =
                             requested_scatter != (scatter_attempt != 0u);
-                        if (!MetadataTile::build_payload_rank_map(
-                                width, height, placement, marker_free_layout,
-                                reservation_mask.data, reservation_mask.size, rank_map,
-                                payload_pixel_count, true,
-                                candidate_mapping.symbol_placement_seed,
-                                0, candidate_mapping.scatter_payload,
-                                candidate_mapping.symbol_placement_password_context
-                                    ? candidate_mapping.symbol_placement_password_context->shuffle_key() : 0,
-                                locator_probe_salt, 0)) return false;
+#ifdef MAKOCODE_TEST_BUILD
+                        try {
+#endif
+                            if (!MetadataTile::build_payload_rank_map(
+                                    width, height, placement, marker_free_layout,
+                                    reservation_mask.data, reservation_mask.size, rank_map,
+                                    payload_pixel_count, true,
+                                    candidate_mapping.symbol_placement_seed,
+                                    0, candidate_mapping.scatter_payload,
+                                    candidate_mapping.symbol_placement_password_context
+                                        ? candidate_mapping.symbol_placement_password_context->shuffle_key() : 0,
+                                    locator_probe_salt, 0)) return false;
+#ifdef MAKOCODE_TEST_BUILD
+                        } catch (const std::bad_alloc&) {
+                            return false;
+                        }
+#endif
                         place_marker_free_symbols();
                         if (decode_marker_free_salt(decoded_page_salt)) {
                             marker_free_salt_decoded = true;
@@ -22405,12 +22431,20 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                 candidate_mapping.symbol_placement_seed =
                     makocode::PALETTE_SYMBOL_DEFAULT_PLACEMENT_SEED;
                 candidate_mapping.scatter_payload = requested_scatter;
-                if (!MetadataTile::build_payload_rank_map(
-                        width, height, placement, marker_free_layout,
-                        reservation_mask.data, reservation_mask.size, rank_map,
-                        payload_pixel_count, false,
-                        candidate_mapping.symbol_placement_seed,
-                        0, candidate_mapping.scatter_payload, 0, 0, 0)) return false;
+#ifdef MAKOCODE_TEST_BUILD
+                try {
+#endif
+                    if (!MetadataTile::build_payload_rank_map(
+                            width, height, placement, marker_free_layout,
+                            reservation_mask.data, reservation_mask.size, rank_map,
+                            payload_pixel_count, false,
+                            candidate_mapping.symbol_placement_seed,
+                            0, candidate_mapping.scatter_payload, 0, 0, 0)) return false;
+#ifdef MAKOCODE_TEST_BUILD
+                } catch (const std::bad_alloc&) {
+                    return false;
+                }
+#endif
                 place_marker_free_symbols();
             }
             u64 page_salt_symbol_count = marker_free_salt_decoded
@@ -22427,16 +22461,15 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                     ? &salted_password_context : 0;
             candidate_mapping.scatter_payload = marker_free_salt_decoded
                 ? decoded_salt_scatter : requested_scatter;
+            MetadataTile::Placement final_rank_map_placement = placement;
 #ifdef MAKOCODE_TEST_BUILD
             extern bool makocode_test_fail_marker_free_final_rank_map;
-            bool final_rank_map_allowed =
-                !makocode_test_fail_marker_free_final_rank_map;
-#else
-            bool final_rank_map_allowed = true;
+            if (makocode_test_fail_marker_free_final_rank_map) {
+                final_rank_map_placement.valid = false;
+            }
 #endif
-            if (!final_rank_map_allowed ||
-                !MetadataTile::build_payload_rank_map(
-                    width, height, placement, marker_free_layout,
+            if (!MetadataTile::build_payload_rank_map(
+                    width, height, final_rank_map_placement, marker_free_layout,
                     reservation_mask.data, reservation_mask.size, rank_map,
                     payload_pixel_count, marker_free_salt_decoded,
                     candidate_mapping.symbol_placement_seed,
@@ -22451,8 +22484,10 @@ bool recover_metadata_free_single_page(const makocode::ByteBuffer& input,
                 ? decoded_page_salt : makocode::PaletteSymbolPageSalt();
             u64 stream_group_count = group_count - page_salt_symbol_count;
             makocode::ByteBuffer physical_erasures;
-            if (!physical_erasures.append_bytes(frame_erasures_out.data,
-                                               frame_erasures_out.size)) return false;
+            if (!physical_erasures.ensure(frame_erasures_out.size)) return false;
+            memcpy(physical_erasures.data, frame_erasures_out.data,
+                   frame_erasures_out.size);
+            physical_erasures.size = frame_erasures_out.size;
             if (!allocation_byte_count_is_valid(stream_group_count, 4u,
                                                 (u64)USIZE_MAX_VALUE) ||
                 !frame_bits_out.ensure((usize)stream_group_count * 4u)) return false;
@@ -23311,7 +23346,11 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
     makocode::ByteBuffer& payload_rank_map = rank_map_cache
         ? rank_map_cache->page_rank_map : local_payload_rank_map;
     u64 payload_pixel_count = 0u;
-        if (!MetadataTile::build_payload_rank_map(width_pixels,
+    bool payload_rank_map_failed = false;
+#ifdef MAKOCODE_TEST_BUILD
+    try {
+#endif
+        payload_rank_map_failed = !MetadataTile::build_payload_rank_map(width_pixels,
                                               data_height_pixels,
                                               tile_placement,
                                               tile_values,
@@ -23329,7 +23368,13 @@ bool encode_page_to_ppm(const ImageMappingConfig& mapping,
                                               mapping.symbol_placement_salt,
                                               mapping.symbol_payload_password_context
                                                   ? mapping.symbol_payload_password_context->shuffle_key()
-                                                  : 0)) {
+                                                  : 0);
+#ifdef MAKOCODE_TEST_BUILD
+    } catch (const std::bad_alloc&) {
+        payload_rank_map_failed = true;
+    }
+#endif
+    if (payload_rank_map_failed) {
         console_line(2, "encode_page_to_ppm: failed to build payload rank map");
         return false;
     }
@@ -24277,7 +24322,7 @@ bool archive_parse(const makocode::ByteBuffer& archive,
         if (truncated && !allow_partial) return false;
         usize stream_size = truncated ? available_size : (usize)stream_size_value;
         makocode::ByteBuffer stream_data;
-        if (stream_size && !stream_data.ensure(stream_size)) return false;
+        if (!stream_data.ensure(stream_size)) return false;
         stream_data.size = stream_size;
         for (usize i = 0u; i < stream_size; ++i) {
             u32 bit_offset = (u32)(reader.cursor & 7u);
@@ -24407,6 +24452,7 @@ static bool ensure_directory_exists(const char* path) {
 bool ensure_directory_tree(const char* path) {
     makocode::ByteBuffer temp;
     usize length = ascii_length(path);
+    if (!length) return false;
     if (!temp.ensure(length + 1u)) {
         return false;
     }
@@ -24436,13 +24482,13 @@ bool ensure_parent_directories(const char* file_path) {
         return false;
     }
     usize i = length;
-    while (i > 0u) {
+    do {
         char c = file_path[i - 1u];
         if (c == '/' || c == '\\') {
             break;
         }
         --i;
-    }
+    } while (i > 0u);
     if (i == 0u) {
         return true;
     }
@@ -24896,6 +24942,7 @@ bool compute_page_layout(const ImageMappingConfig& mapping,
             const u64 fiducial_reserved_base = reserved_data_pixels;
             MetadataTile::Placement placement = MetadataTile::compute_center_tile_placement(
                 width_pixels, data_height_pixels); // LCOV_EXCL_BR_LINE
+            if (!placement.valid) return false;
             MetadataTile::Values values; // LCOV_EXCL_BR_LINE
             makocode::ByteBuffer tile_bits; // LCOV_EXCL_BR_LINE
             makocode::ByteBuffer active_mask; // LCOV_EXCL_BR_LINE
