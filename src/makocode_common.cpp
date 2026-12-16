@@ -10132,11 +10132,10 @@ namespace MetadataTile {
         for (u32 tag_y = 0u; tag_y <= max_tag_y; ++tag_y) {
             if (forced_tag_y != 0xFFFFFFFFu && tag_y != forced_tag_y) continue;
             const u8* tag_row = tile_rgb + (usize)tag_y * TILE_SIDE * 3u;
+            PaletteColor tag_palette[MAX_CUSTOM_PALETTE_COLORS];
+            u32 tag_palette_count = 0u;
+            if (!decode_palette_tag_row(tag_row, tag_palette, tag_palette_count)) continue;
             for (u32 inversion = 0u; inversion < 2u; ++inversion) {
-                PaletteColor tag_palette[MAX_CUSTOM_PALETTE_COLORS];
-                u32 tag_palette_count = 0u;
-                if (!decode_palette_tag_row(tag_row, tag_palette, tag_palette_count,
-                                            inversion != 0u)) continue;
                 u32 marker_zero_index = 0u;
                 u32 marker_one_index = 0u;
                 palette_marker_indices(tag_palette, tag_palette_count,
@@ -21535,11 +21534,9 @@ struct RotationEstimateCandidate {
                 }
                 bool sample_is_erased = reserved_pixel || palette_sample_ambiguous ||
                     second_best_distance - best_distance < 3u * 24u * 24u;
-                if (record_uniform_palette_symbols && best_symbol < uniform_symbol_count) {
-                    logical_palette_symbols.data[(usize)pixel_index] =
-                        (u8)best_symbol |
-                        ((password_placement_requested && sample_is_erased) ? 0x80u : 0u);
-                }
+                logical_palette_symbols.data[(usize)pixel_index] =
+                    (u8)best_symbol |
+                    ((password_placement_requested && sample_is_erased) ? 0x80u : 0u);
                 if (rank < usable_data_pixels) {
                     palette_symbol_dots.data[(usize)rank] = (u8)best_symbol;
                     if (sample_is_erased) {

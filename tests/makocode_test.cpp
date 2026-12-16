@@ -29236,6 +29236,7 @@ int main(int argc, char** argv) {
                        test.id == "0231_render_rejects_reservation_mask_allocation_failure" ||
                        test.id == "0647_render_rejects_pixel_buffer_allocation_failure" ||
                        test.id == "0648_render_rejects_output_pixel_size_overflow" ||
+                       test.id == "1035_render_rejects_out_of_field_symbol_after_valid_prefix" ||
                        test.id == "0651_render_ignores_frame_padding_after_page_end" ||
                        test.id == "0652_render_clamps_oversized_page_segment" ||
                        test.id == "1039_nonnull_empty_footer_is_absent" ||
