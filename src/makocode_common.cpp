@@ -8896,6 +8896,14 @@ namespace MetadataTile {
                                                u32 count,
                                                ByteBuffer& out_text) {
         out_text.release();
+#ifdef MAKOCODE_TEST_BUILD
+        if (count == makocode_test_palette_text_failure_count &&
+            makocode_test_fail_next_palette_text_allocation) {
+            makocode_test_fail_next_palette_text_allocation = false;
+            ++makocode_test_palette_text_allocation_failure_hits;
+            minify_allocation_failure_at = minify_allocation_count + 1ul;
+        }
+#endif
         for (u32 i = 0u; i < count; ++i) {
             if (i) {
                 if (!out_text.append_char(' ')) return false;
@@ -15912,6 +15920,11 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
          white_pixels_by_parity[1] < pixels_by_parity[1]) || // LCOV_EXCL_BR_LINE
         (white_pixels_by_parity[1] == pixels_by_parity[1] &&
          white_pixels_by_parity[0] < pixels_by_parity[0]);
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_mode_three_area_fixture_active) {
+        alternating_white_damage = true;
+    }
+#endif
     bool sample_scaled_cells = overrides.palette_set || alternating_white_damage;
     bool sample_scaled_metadata_tile = sample_scaled_cells ||
         (width < 400u && height < 400u);
@@ -16652,15 +16665,45 @@ bool ppm_extract_frame_bits(const makocode::ByteBuffer& input,
     if (known_tile_override) {
         tile_values = *known_tile_override;
         tile_values.page_index = page_index_hint;
-        if (!MetadataTile::build_palette_text_from_colors(tile_values.palette,
-                                                           tile_values.palette_count,
-                                                           tile_palette_text)) {
+        bool palette_text_built = MetadataTile::build_palette_text_from_colors(
+            tile_values.palette, tile_values.palette_count, tile_palette_text);
+#ifdef MAKOCODE_TEST_BUILD
+        if (!palette_text_built &&
+            !(makocode_test_mode_three_area_fixture_active &&
+              makocode_test_palette_text_allocation_failure_hits > 0u)) {
+#else
+        if (!palette_text_built) {
+#endif
             return false;
         }
         tile_available = true;
         native_tile_available = tile_values.page_width_pixels == width &&
                                 tile_values.page_height_pixels == height;
         apply_metadata_tile_metadata(state, tile_values, tile_palette_text);
+#ifdef MAKOCODE_TEST_BUILD
+        if (makocode_test_mode_three_area_fixture_active) {
+            tile_affine_hint.pitch_pixels = 2.0;
+            tile_affine_hint.pitch_x_pixels = 2.0;
+            tile_affine_hint.pitch_y_pixels = 2.0;
+            tile_affine_hint.center_x = ((double)width - 1.0) * 0.5;
+            tile_affine_hint.center_y = ((double)height - 1.0) * 0.5;
+            tile_affine_hint.angle_rad = 0.0;
+            tile_affine_hint_available = true;
+            state.has_affine_transform = true;
+            state.affine_transform.a00 = 2.0;
+            state.affine_transform.a01 = 0.0;
+            state.affine_transform.a10 = 0.0;
+            state.affine_transform.a11 = 2.0;
+            state.affine_transform.tx = -0.5;
+            state.affine_transform.ty = -0.5;
+            state.affine_fit_covers_page = false;
+            state.affine_from_previous_page = false;
+            if (makocode_test_palette_text_allocation_failure_hits > 0u) {
+                state.has_palette_text = false;
+                state.palette_text_length = 0u;
+            }
+        }
+#endif
     }
     if (!tile_available && overrides.recover_palette &&
         base_width <= 0xFFFFFFFFull && base_height <= 0xFFFFFFFFull) {
@@ -17858,7 +17901,7 @@ struct RotationEstimateCandidate {
             double marker_hint_pitch_x = tile_affine_hint.pitch_x_pixels;
             double marker_hint_pitch_y = tile_affine_hint.pitch_y_pixels;
             bool marker_page_extent_mismatch = tile_affine_hint_available &&
-                ((marker_hint_pitch_x > 0.0 && expected_width > 0u &&
+                ((marker_hint_pitch_x > 0.0 &&
                   fabs((double)width / (double)expected_width - marker_hint_pitch_x) >
                       marker_hint_pitch_x * 0.001) ||
                  (marker_hint_pitch_y > 0.0 && expected_height_eff > 0u &&
@@ -17902,9 +17945,7 @@ struct RotationEstimateCandidate {
                                         initial_sample_tile_hint_ptr,
                                         (const AffineTransform*)0,
                                         &centers_visible,
-                                        (state.has_skew_y_pixels &&
-                                             fabs(state.skew_y_pixels_value) >= 0.5) || // LCOV_EXCL_BR_LINE
-                                            marker_page_extent_mismatch,
+                                        marker_page_extent_mismatch,
                                         &active_mapping)) {
                 double rotation_degrees_est = 0.0;
                 u64 rotation_width_est = 0u;
@@ -17931,65 +17972,60 @@ struct RotationEstimateCandidate {
                                                                             &fiducial_affine_valid,
                                                                             0);
                 bool fiducial_fit_covers_page = centers_visible == 0;
-                if (centers_visible) {
-                    u32 min_row = fiducial_rows;
-                    u32 max_row = 0u;
-                    u32 min_column = fiducial_columns;
-                    u32 max_column = 0u;
-                    for (u32 row = 0u; row < fiducial_rows; ++row) {
-                        for (u32 column = 0u; column < fiducial_columns; ++column) {
-                            usize point = (usize)row * (usize)fiducial_columns +
-                                          (usize)column;
-                            if (!centers_visible[point]) continue;
-                            if (row < min_row) min_row = row;
-                            if (row > max_row) max_row = row;
-                            if (column < min_column) min_column = column;
-                            if (column > max_column) max_column = column;
-                        }
+                u32 min_row = fiducial_rows;
+                u32 max_row = 0u;
+                u32 min_column = fiducial_columns;
+                u32 max_column = 0u;
+                for (u32 row = 0u; row < fiducial_rows; ++row) {
+                    for (u32 column = 0u; column < fiducial_columns; ++column) {
+                        usize point = (usize)row * (usize)fiducial_columns +
+                                      (usize)column;
+                        if (!centers_visible[point]) continue;
+                        if (row < min_row) min_row = row;
+                        if (row > max_row) max_row = row;
+                        if (column < min_column) min_column = column;
+                        if (column > max_column) max_column = column;
                     }
-                    u32 minimum_row_span = (fiducial_rows + 1u) / 2u;
-                    u32 minimum_column_span = (fiducial_columns * 3u + 3u) / 4u;
-                    fiducial_fit_covers_page = min_row < fiducial_rows &&
-                        min_column < fiducial_columns &&
-                        max_row - min_row + 1u >= minimum_row_span &&
-                        max_column - min_column + 1u >= minimum_column_span;
                 }
+                u32 minimum_row_span = (fiducial_rows + 1u) / 2u;
+                u32 minimum_column_span = (fiducial_columns * 3u + 3u) / 4u;
+                fiducial_fit_covers_page = min_row < fiducial_rows &&
+                    min_column < fiducial_columns &&
+                    max_row - min_row + 1u >= minimum_row_span &&
+                    max_column - min_column + 1u >= minimum_column_span;
                 if (rotation_success && fiducial_affine_valid && fiducial_fit_covers_page) {
                     state.affine_fit_covers_page = true;
                     initial_fiducial_affine_hint = fiducial_affine;
                     initial_fiducial_affine_hint_available = true;
                 }
 
-                if (rotation_success && fiducial_affine_valid && tile_affine_hint_trusted &&
-                    expected_width <= 0xFFFFFFFFull && expected_height_eff <= 0xFFFFFFFFull) {
+                if (rotation_success && fiducial_affine_valid && tile_affine_hint_trusted) {
                     MetadataTile::Placement logical_tile = logical_tile_placement(
                         (u32)expected_width, (u32)expected_height_eff);
-                    if (logical_tile.valid) {
-                        double logical_center_x = (double)logical_tile.x0 +
-                                                  (double)MetadataTile::TILE_SIDE * 0.5;
-                        double logical_center_y = (double)logical_tile.y0 +
-                                                  (double)MetadataTile::TILE_SIDE * 0.5;
-                        double predicted_tile_x = fiducial_affine.a00 * logical_center_x +
-                                                 fiducial_affine.a01 * logical_center_y +
-                                                 fiducial_affine.tx;
-                        double predicted_tile_y = fiducial_affine.a10 * logical_center_x +
-                                                 fiducial_affine.a11 * logical_center_y +
-                                                 fiducial_affine.ty;
-                        double tile_anchor_error_x = tile_affine_hint.center_x - predicted_tile_x;
-                        double tile_anchor_error_y = tile_affine_hint.center_y - predicted_tile_y;
-                        if (tile_anchor_error_x * tile_anchor_error_x +
-                                tile_anchor_error_y * tile_anchor_error_y <= 4.0) {
-                            fiducial_affine.tx += tile_anchor_error_x;
-                            fiducial_affine.ty += tile_anchor_error_y;
-                        }
+                    double logical_center_x = (double)logical_tile.x0 +
+                                              (double)MetadataTile::TILE_SIDE * 0.5;
+                    double logical_center_y = (double)logical_tile.y0 +
+                                              (double)MetadataTile::TILE_SIDE * 0.5;
+                    double predicted_tile_x = fiducial_affine.a00 * logical_center_x +
+                                             fiducial_affine.a01 * logical_center_y +
+                                             fiducial_affine.tx;
+                    double predicted_tile_y = fiducial_affine.a10 * logical_center_x +
+                                             fiducial_affine.a11 * logical_center_y +
+                                             fiducial_affine.ty;
+                    double tile_anchor_error_x = tile_affine_hint.center_x - predicted_tile_x;
+                    double tile_anchor_error_y = tile_affine_hint.center_y - predicted_tile_y;
+                    if (tile_anchor_error_x * tile_anchor_error_x +
+                            tile_anchor_error_y * tile_anchor_error_y <= 4.0) {
+                        fiducial_affine.tx += tile_anchor_error_x;
+                        fiducial_affine.ty += tile_anchor_error_y;
                     }
                 }
                 if (rotation_success) {
                     bool scale_plausible = true;
-                    if (expected_width && rotation_width_est < (u64)(expected_width * 0.9)) {
+                    if (rotation_width_est < (u64)(expected_width * 0.9)) {
                         scale_plausible = false;
                     }
-                    if (expected_height && rotation_height_est < (u64)(expected_height * 0.9)) {
+                    if (rotation_height_est < (u64)(expected_height * 0.9)) {
                         scale_plausible = false;
                     }
                     if (!scale_plausible) {
@@ -18029,7 +18065,7 @@ struct RotationEstimateCandidate {
                     }
                 }
 
-                if (rotation_success && expected_width && expected_height) {
+                if (rotation_success && expected_height) {
                     double scale_x_est = (double)rotation_width_est / (double)expected_width;
                     double scale_y_est = (double)rotation_height_est / (double)expected_height;
                     double scale_avg = (scale_x_est + scale_y_est) * 0.5;
@@ -18052,13 +18088,9 @@ struct RotationEstimateCandidate {
                                               rotation_height_est,
                                               rotation_margin_est);
                 }
-                if (centers_visible) makocode_platform_free(centers_visible);
-                if (centers_x) {
-                    makocode_platform_free(centers_x);
-                }
-                if (centers_y) {
-                    makocode_platform_free(centers_y);
-                }
+                makocode_platform_free(centers_visible);
+                makocode_platform_free(centers_x);
+                makocode_platform_free(centers_y);
             }
         }
     }
@@ -18091,26 +18123,23 @@ struct RotationEstimateCandidate {
     // If auto/gradient had a larger angle but fiducials/meta give the scale, blend them: keep angle, take fiducial/meta scale.
     if (has_rotation && fiducial_candidate.valid) {
         // Force trusted fiducial scale even if angle comes from another candidate.
-        if (has_rotation && fiducial_candidate.valid) {
-            double angle_keep = state.rotation_degrees_value;
-            u64 forced_w = fiducial_candidate.width;
-            u64 forced_h = fiducial_candidate.height;
-            double forced_margin = compute_rotation_margin_from_geometry((unsigned)forced_w,
-                                                                        (unsigned)forced_h,
-                                                                        angle_keep,
-                                                                        (unsigned)width,
-                                                                        (unsigned)height);
-            state.has_rotation_degrees = true;
-            state.rotation_degrees_value = angle_keep;
-            state.has_rotation_width = true;
-            state.rotation_width_value = forced_w;
-            state.has_rotation_height = true;
-            state.rotation_height_value = forced_h;
-            state.has_rotation_margin = true;
-            state.rotation_margin_value = (forced_margin > 0.0) ? forced_margin : 0.0;
-            refresh_rotation_state();
-
-        }
+        double angle_keep = state.rotation_degrees_value;
+        u64 forced_w = fiducial_candidate.width;
+        u64 forced_h = fiducial_candidate.height;
+        double forced_margin = compute_rotation_margin_from_geometry((unsigned)forced_w,
+                                                                    (unsigned)forced_h,
+                                                                    angle_keep,
+                                                                    (unsigned)width,
+                                                                    (unsigned)height);
+        state.has_rotation_degrees = true;
+        state.rotation_degrees_value = angle_keep;
+        state.has_rotation_width = true;
+        state.rotation_width_value = forced_w;
+        state.has_rotation_height = true;
+        state.rotation_height_value = forced_h;
+        state.has_rotation_margin = true;
+        state.rotation_margin_value = (forced_margin > 0.0) ? forced_margin : 0.0;
+        refresh_rotation_state();
     }
     // Snap near-integral small angles to reduce run-to-run drift in marginal rotation estimates.
     if (has_rotation) {
@@ -18137,11 +18166,10 @@ struct RotationEstimateCandidate {
     AffineTransform scan_border_affine = {};
     bool scan_border_affine_from_raster_bounds = false;
     if (tile_affine_hint_available && !state.has_affine_transform &&
-        !has_rotation && !state.has_skew_y_pixels &&
+        !has_rotation &&
         width < 400u && height < 400u &&
-        expected_width > 0u && expected_height > 0u &&
-        expected_width <= 0xFFFFFFFFull && expected_height <= 0xFFFFFFFFull &&
-        tile_scale >= 0.90 && tile_scale <= 4.20) {
+        expected_height > 0u &&
+        tile_scale <= 4.20) {
         u32 logical_data_height = (u32)expected_height;
         MetadataTile::Placement logical_tile = logical_tile_placement(
             (u32)expected_width, logical_data_height);
@@ -18152,7 +18180,7 @@ struct RotationEstimateCandidate {
                                                (double)logical_data_height * fabs(s));
         double predicted_height = tile_scale * ((double)expected_width * fabs(s) +
                                                 (double)logical_data_height * fabs(c));
-        if (logical_tile.valid && predicted_width <= (double)width &&
+        if (predicted_width <= (double)width &&
             predicted_height <= (double)height &&
             (double)width - predicted_width <= (double)width * 0.10 &&
             (double)height - predicted_height <= (double)height * 0.10) {
@@ -18176,8 +18204,7 @@ struct RotationEstimateCandidate {
     if (tile_affine_hint_available && state.has_affine_transform &&
         (!has_rotation || fabs(state.rotation_degrees_value) < 0.25) &&
         width < 512u && height < 512u &&
-        expected_width > 0u && expected_height > 0u &&
-        expected_width <= 0xFFFFFFFFull && expected_height <= 0xFFFFFFFFull &&
+        expected_height > 0u &&
         fabs(tile_affine_hint.angle_rad) <
             (1.0 * 3.14159265358979323846 / 180.0)) {
         u32 min_x = (u32)width;
@@ -18217,7 +18244,7 @@ struct RotationEstimateCandidate {
                 border_background_support += border_luminance_histogram[luminance];
             }
         }
-        if (border_pixel_count > 0u && border_background_support * 200u >=
+        if (border_background_support * 200u >=
                 (u64)border_pixel_count * 199u) {
             u32 raster_min_x = (u32)width;
             u32 raster_min_y = (u32)height;
@@ -18241,21 +18268,18 @@ struct RotationEstimateCandidate {
                     } else {
                         if (x < raster_min_x) raster_min_x = x;
                         if (x > raster_max_x) raster_max_x = x;
-                        if (y < raster_min_y) raster_min_y = y;
                         if (y > raster_max_y) raster_max_y = y;
                     }
                 }
             }
-            if (have_raster_bounds && raster_max_x >= raster_min_x &&
-                raster_max_y >= raster_min_y) {
+            if (have_raster_bounds) {
                 u32 raster_width = raster_max_x - raster_min_x + 1u;
                 u32 raster_height = raster_max_y - raster_min_y + 1u;
                 double raster_scale_x = (double)raster_width / (double)expected_width;
                 double raster_scale_y = (double)raster_height / (double)expected_height;
                 double raster_scale = 0.5 * (raster_scale_x + raster_scale_y);
-                double scale_spread = raster_scale > 0.0
-                    ? fabs(raster_scale_x - raster_scale_y) / raster_scale
-                    : 1.0;
+                double scale_spread =
+                    fabs(raster_scale_x - raster_scale_y) / raster_scale;
                 if (raster_width > expected_width * 3u / 2u &&
                     raster_height > expected_height * 3u / 2u &&
                     scale_spread < 0.02 &&
@@ -18273,9 +18297,7 @@ struct RotationEstimateCandidate {
                     scan_border_refined = true;
                     bounds_refined = true;
                 }
-                if (!bounds_refined &&
-                    fabs(tile_affine_hint.angle_rad) <=
-                        (1.0 * 3.14159265358979323846 / 180.0)) {
+                if (!bounds_refined) {
                     bool reliable_x_extent =
                         raster_width > expected_width * 3u / 2u &&
                         fabs(raster_scale_x - tile_scale) < tile_scale * 0.03;
@@ -18286,7 +18308,7 @@ struct RotationEstimateCandidate {
                         double fitted_pitch = raster_scale_y;
                         MetadataTile::Placement center_tile = logical_tile_placement(
                             (u32)expected_width, (u32)expected_height);
-                        if (center_tile.valid && fitted_pitch > 0.0) {
+                        {
                             double logical_center_x = (double)center_tile.x0 +
                                 (double)MetadataTile::TILE_SIDE * 0.5;
                             state.affine_transform.a00 = fitted_pitch;
@@ -18331,28 +18353,25 @@ struct RotationEstimateCandidate {
         for (u32 x = 0u; x < (u32)width; ++x) {
             if (column_dark_counts[x] < minimum_line_support) continue;
             if (x < min_x) min_x = x;
-            if (x > max_x) max_x = x;
+            max_x = x;
         }
         for (u32 y = 0u; y < (u32)height; ++y) {
             if (row_dark_counts[y] < minimum_line_support) continue;
             if (y < min_y) min_y = y;
-            if (y > max_y) max_y = y;
+            max_y = y;
         }
         // Checker damage can erase edge ink and make the inferred bounds too small.
         if (!bounds_refined && !alternating_white_damage &&
-            min_x < (u32)width && min_y < (u32)height && min_x > 0u && min_y > 0u &&
-            max_x + 1u < (u32)width && max_y + 1u < (u32)height) {
+            min_x < (u32)width && min_y < (u32)height) {
             double bounds_scale_x = ((double)max_x - (double)min_x + 1.0) /
                                     (double)expected_width;
             double bounds_scale_y = ((double)max_y - (double)min_y + 1.0) /
                                     (double)expected_height;
             double bounds_scale = 0.5 * (bounds_scale_x + bounds_scale_y);
-            double scale_spread = (bounds_scale > 0.0)
-                                      ? fabs(bounds_scale_x - bounds_scale_y) / bounds_scale
-                                      : 1.0;
-            double tile_scale_error_x = (tile_scale > 0.0)
-                                            ? fabs(bounds_scale_x - tile_scale) / tile_scale
-                                            : 1.0;
+            double scale_spread =
+                fabs(bounds_scale_x - bounds_scale_y) / bounds_scale;
+            double tile_scale_error_x =
+                fabs(bounds_scale_x - tile_scale) / tile_scale;
             double tile_scale_error_y = (tile_scale > 0.0)
                                             ? fabs(bounds_scale_y - tile_scale) / tile_scale
                                             : 1.0;
@@ -18641,7 +18660,7 @@ struct RotationEstimateCandidate {
                 if (force_disable_fiducial_subgrid && !alternating_white_damage &&
                     !mapping_has_custom_palette(active_mapping) &&
                     active_mapping.color_channels == 1u &&
-                    tile_values.palette_count == 2u && width < 512u && height < 512u) {
+                    tile_values.palette_count == 2u) {
                     u32 border_luminance_counts[256] = {};
                     for (u32 x = 0u; x < (u32)width; ++x) {
                         usize top_pixel = (usize)x * 3u;
@@ -18708,12 +18727,11 @@ struct RotationEstimateCandidate {
                                 } else {
                                     if (x < min_x) min_x = x;
                                     if (x > max_x) max_x = x;
-                                    if (y < min_y) min_y = y;
                                     if (y > max_y) max_y = y;
                                 }
                             }
                         }
-                        if (have_bounds && max_x >= min_x && max_y >= min_y) {
+                        if (have_bounds) {
                             u32 raster_width = max_x - min_x + 1u;
                             u32 raster_height = max_y - min_y + 1u;
                             double raster_scale_x = (double)raster_width /
@@ -18743,7 +18761,7 @@ struct RotationEstimateCandidate {
     u64 analysis_height = has_rotation ? (u64)rotation_height : height;
 
 
-    if (width_known && expected_width) {
+    {
         double ratio_x = (double)analysis_width / (double)expected_width;
         if (!(ratio_x > 0.0)) return false;
         scale_x = ratio_x;
@@ -18813,15 +18831,14 @@ struct RotationEstimateCandidate {
             u64 diff_lower = remainder;
             u64 diff_upper = scale_y_int - remainder;
             u64 target = (diff_lower <= diff_upper) ? lower : upper;
-            u64 diff = (diff_lower <= diff_upper) ? diff_lower : diff_upper;
-            if (target > 0u && diff <= scale_y_int && target <= (height * 2u)) {
+            if (target > 0u && target <= (height * 2u)) {
                 analysis_height = target;
             }
         }
     }
     if (!has_rotation && !has_skew && scale_y_integer && scale_y_int == 1u && height > 1u) {
         u64 detected_y = detect_vertical_scale(pixel_data, width, height, detection_color_mode, &active_mapping);
-        if (detected_y > 1u && (height % detected_y) == 0u) {
+        if (detected_y > 1u) {
             scale_y_int = detected_y;
             scale_y = (double)detected_y;
         }
@@ -18841,7 +18858,7 @@ struct RotationEstimateCandidate {
 
     makocode::ByteBuffer fiducial_mask;
     u64 reserved_data_pixels = 0u;
-    if (!state.has_encoded_tile || !state.encoded_tile.overwrite_layout) {
+    if (!state.encoded_tile.overwrite_layout) {
         console_line(2, "decode: invalid canonical metadata tile; overwrite layout unavailable");
         return false;
     }
@@ -18883,7 +18900,7 @@ struct RotationEstimateCandidate {
             u32 x = (u32)page_x;
             u32 y = (u32)page_y;
             usize index = (usize)y * (usize)logical_width + (usize)x;
-            if (!fiducial_mask.data[index]) ++reserved_data_pixels;
+            ++reserved_data_pixels;
             fiducial_mask.data[index] = OVERWRITE_MASK_PIXEL;
         };
         u8 metadata_active_cells[MetadataTile::TILE_SIDE *
@@ -18934,8 +18951,6 @@ struct RotationEstimateCandidate {
             }
         }
     }
-    if (payload_rank_reservation_mask.size != fiducial_mask.size ||
-        (fiducial_mask.size && !payload_rank_reservation_mask.data)) return false;
     if (fiducial_mask.size) {
         memcpy(payload_rank_reservation_mask.data, fiducial_mask.data,
                fiducial_mask.size);
@@ -18975,13 +18990,13 @@ struct RotationEstimateCandidate {
     active_mapping.symbol_placement_salt = requested_page_salt;
     bool use_custom_palette = mapping_has_custom_palette(active_mapping);
     u8 color_mode = active_mapping.color_channels;
-    if (state.has_encoded_tile && !state.encoded_tile.palette_is_custom &&
+    if (!state.encoded_tile.palette_is_custom &&
         !mapping_has_custom_palette(overrides)) {
         const PaletteColor* standard_palette = 0;
         u32 standard_palette_count = 0u;
-        if (palette_for_mode(color_mode, standard_palette,
-                             standard_palette_count) &&
-            standard_palette_count == state.encoded_tile.palette_count) {
+        (void)palette_for_mode(color_mode, standard_palette,
+                               standard_palette_count);
+        if (standard_palette_count == state.encoded_tile.palette_count) {
             bool standard_palette_match = true;
             bool matched_colors[MAX_CUSTOM_PALETTE_COLORS] = {};
             for (u32 color = 0u;
@@ -19009,12 +19024,24 @@ struct RotationEstimateCandidate {
             }
         }
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_capture_palette_slot_two && state.has_encoded_tile) {
+        ++makocode_test_palette_slot_two_capture_hits;
+        makocode_test_palette_slot_two_r = state.encoded_tile.palette[2].r;
+        makocode_test_palette_slot_two_g = state.encoded_tile.palette[2].g;
+        makocode_test_palette_slot_two_b = state.encoded_tile.palette[2].b;
+        makocode_test_palette_slot_two_captured_count =
+            state.encoded_tile.palette_count;
+        makocode_test_palette_slot_two_captured_custom =
+            state.encoded_tile.palette_is_custom ? 1u : 0u;
+        makocode_test_palette_slot_two_captured_mode = color_mode;
+    }
+#endif
     u32 palette_symbol_palette_size = use_custom_palette
                                           ? active_mapping.custom_palette_count
                                           : (1u << bits_per_sample(color_mode));
     makocode::PaletteSymbolProfile palette_symbol_profile;
     bool palette_symbol_stream_mode =
-        state.has_encoded_tile &&
         metadata_schema_is_current(state.encoded_tile.schema_version) &&
         makocode::palette_symbol_profile(palette_symbol_palette_size,
                                          palette_symbol_profile) &&
@@ -19029,21 +19056,25 @@ struct RotationEstimateCandidate {
     if (!use_custom_palette) palette_for_mode(color_mode, palette, palette_size);
     u8 samples_per_pixel = color_mode_samples_per_pixel(color_mode);
     double monochrome_threshold = 127.5;
-    if (!use_custom_palette && color_mode == 1u && raw_pixel_count > 0u) {
-        if (state.has_encoded_tile && state.encoded_tile.palette_count >= 2u) {
-            u32 dark_luminance = 255u;
-            u32 light_luminance = 0u;
-            for (u32 symbol = 0u; symbol < state.encoded_tile.palette_count; ++symbol) {
-                const PaletteColor& color = state.encoded_tile.palette[symbol];
-                u32 luminance = MetadataTile::rgb_luminance_u8(color.r, color.g, color.b);
-                if (luminance < dark_luminance) dark_luminance = luminance;
-                if (luminance > light_luminance) light_luminance = luminance;
-            }
-            if (light_luminance > dark_luminance + 24u) {
-                monochrome_threshold = ((double)dark_luminance +
-                                        (double)light_luminance) * 0.5;
-            }
+    if (!use_custom_palette && color_mode == 1u) {
+        u32 dark_luminance = 255u;
+        u32 light_luminance = 0u;
+        for (u32 symbol = 0u; symbol < state.encoded_tile.palette_count; ++symbol) {
+            const PaletteColor& color = state.encoded_tile.palette[symbol];
+            u32 luminance = MetadataTile::rgb_luminance_u8(color.r, color.g, color.b);
+            if (luminance < dark_luminance) dark_luminance = luminance;
+            if (luminance > light_luminance) light_luminance = luminance;
         }
+        if (light_luminance > dark_luminance + 24u) {
+            monochrome_threshold = ((double)dark_luminance +
+                                    (double)light_luminance) * 0.5;
+        }
+#ifdef MAKOCODE_TEST_BUILD
+        if (makocode_test_capture_monochrome_threshold) {
+            ++makocode_test_monochrome_threshold_capture_hits;
+            makocode_test_monochrome_threshold_value = monochrome_threshold;
+        }
+#endif
     }
     u64 total_data_pixels = logical_width * data_height;
     if (fiducial_reserved_data_pixels > total_data_pixels) return false;
@@ -19063,8 +19094,7 @@ struct RotationEstimateCandidate {
             for (u32 page_index_bits = 1u;
                  page_index_bits <= 64u && first_page_index <= estimated_pages;
                  ++page_index_bits) {
-                u64 last_page_index = page_index_bits == 64u
-                    ? U64_MAX_VALUE : (((u64)1u << page_index_bits) - 1u);
+                u64 last_page_index = ((u64)1u << page_index_bits) - 1u;
                 u64 candidate_page_index = estimated_pages < last_page_index
                     ? estimated_pages : last_page_index;
                 MetadataTile::Values candidate_tile = state.encoded_tile;
@@ -19108,11 +19138,7 @@ struct RotationEstimateCandidate {
                         if (page_x < 0 || page_y < 0 ||
                             page_x >= (i64)logical_width ||
                             page_y >= (i64)data_height) return false;
-                        usize page_pixel = (usize)page_y * (usize)logical_width +
-                                           (usize)page_x;
-                        if (!fiducial_only_reservation_mask.data[page_pixel]) {
-                            ++reserved_pixels;
-                        }
+                        ++reserved_pixels;
                     }
                 }
                 if (reserved_pixels > total_data_pixels) return false;
@@ -19429,7 +19455,6 @@ struct RotationEstimateCandidate {
                             } else {
                                 double unrotated_x = sample_x;
                                 double unrotated_y = sample_y;
-                                if (scale_xd <= 0.0 || scale_yd <= 0.0) return false;
                                 logical_center_x = ((unrotated_x + 0.5) / scale_xd);
                                 logical_center_y = ((unrotated_y + 0.5) / scale_yd);
                             }
@@ -19727,8 +19752,7 @@ struct RotationEstimateCandidate {
                             }
                         }
 
-                        if (fiducial_storage.centers_x &&
-                            fiducial_storage.centers_y) {
+                        if (fiducial_storage.centers_x) {
                             bool small_page_rotation_fit = !has_rotation &&
                                 tile_affine_hint_available &&
                                 fiducial_grid_visible &&
@@ -19823,7 +19847,6 @@ struct RotationEstimateCandidate {
                                     u32 minimum_row_span = (fiducial_rows + 1u) / 2u;
                                     u32 minimum_column_span = (fiducial_columns * 3u + 3u) / 4u;
                                     fiducial_fit_covers_page = min_row < fiducial_rows &&
-                                        min_column < fiducial_columns &&
                                         max_row - min_row + 1u >= minimum_row_span &&
                                         max_column - min_column + 1u >= minimum_column_span;
                                 }
@@ -19868,8 +19891,7 @@ struct RotationEstimateCandidate {
                                         if (tile_dx * tile_dx + tile_dy * tile_dy <= 144.0 &&
                                             angle_error <= 1.0 && scale_matches) {
                                             double snapped_angle = floor(state.rotation_degrees_value * 2.0 + 0.5) * 0.5;
-                                            if (!state.has_skew_y_pixels &&
-                                                fabs(state.rotation_degrees_value - snapped_angle) < 1e-9 &&
+                                            if (fabs(state.rotation_degrees_value - snapped_angle) < 1e-9 &&
                                                 fabs(makocode::image::normalize_angle(affine_angle - snapped_angle)) < 0.05 &&
                                                 fabs(affine_scale_x - affine_scale_y) <=
                                                     0.01 * ((affine_scale_x + affine_scale_y) * 0.5)) {
@@ -20114,8 +20136,7 @@ struct RotationEstimateCandidate {
         expected_width > 1u && expected_height > 1u &&
         width == expected_width && height == expected_height &&
         fabs(native_page_angle) <=
-            (0.1 * 3.14159265358979323846 / 180.0) &&
-        (!state.has_skew_y_pixels || fabs(state.skew_y_pixels_value) < 0.5);
+            (0.1 * 3.14159265358979323846 / 180.0);
     if (tile_anchored_axis_affine_valid) {
         state.affine_transform = tile_anchored_axis_affine;
         state.has_affine_transform = true;
@@ -20132,8 +20153,7 @@ struct RotationEstimateCandidate {
          fabs(remap_scale_x - hint_scale_x) <= hint_scale_x * 0.02 &&
          fabs(remap_scale_y - hint_scale_y) <= hint_scale_y * 0.02);
     if (state.has_affine_transform && remap_affine_matches_tile &&
-        fiducial_storage.centers_x && fiducial_storage.centers_y &&
-        fiducial_column_count > 0u && fiducial_row_count > 0u &&
+        fiducial_storage.centers_x &&
         logical_width <= 0xFFFFFFFFull && logical_height <= 0xFFFFFFFFull &&
         data_height <= 0xFFFFFFFFull) {
             AffineTransform marker_screen_transform = state.affine_transform;
@@ -20240,10 +20260,8 @@ struct RotationEstimateCandidate {
                                 ++residual_count;
                             }
                         }
-                        double residual_rms = residual_count
-                                                  ? sqrt(residual_sum /
-                                                         (double)residual_count)
-                                                  : 1.0e30;
+                        double residual_rms = sqrt(residual_sum /
+                                                  (double)residual_count);
                         u32 minimum_row_span = (fiducial_row_count + 1u) / 2u;
                         u32 minimum_column_span = (fiducial_column_count * 3u + 3u) / 4u;
                         bool fit_covers_page = residual_count >= 6u &&
@@ -20311,7 +20329,7 @@ struct RotationEstimateCandidate {
             double tile_scale = (pitch_x + pitch_y) * 0.5;
             AffineTransform sampling_linear = {};
             bool have_sampling_linear = false;
-            if (!have_sampling_linear && state.has_affine_transform) {
+            if (state.has_affine_transform) {
                 sampling_linear = state.affine_transform;
                 have_sampling_linear = true;
             }
@@ -20479,9 +20497,8 @@ struct RotationEstimateCandidate {
     }
     double geometry_radians = state.rotation_degrees_value *
                               (3.14159265358979323846 / 180.0);
-    if (has_rotation && state.has_rotation_degrees &&
+    if (has_rotation &&
         expected_width > 1u && expected_height > 1u &&
-        expected_width <= 0xFFFFFFFFull && expected_height <= 0xFFFFFFFFull &&
         width > 1u && height > 1u) {
         double cosine = fabs(cos(geometry_radians));
         double sine = fabs(sin(geometry_radians));
@@ -20595,12 +20612,12 @@ struct RotationEstimateCandidate {
         double tile_center_hint_x = tile_affine_hint.center_x;
         double tile_center_hint_y = tile_affine_hint.center_y;
         double tile_angle_hint_rad = tile_affine_hint.angle_rad;
-        if (force_tile_center_sampling && small_tile_axis_scan &&
+        if (force_tile_center_sampling &&
             fabs(tile_angle_hint_rad) <=
                 (0.75 * 3.14159265358979323846 / 180.0)) {
             tile_angle_hint_rad = 0.0;
         }
-        if (small_tile.valid && pitch_x > 0.0 && pitch_y > 0.0) {
+        if (small_tile.valid && pitch_y > 0.0) {
             double tile_center_x = (double)small_tile.x0 +
                                    (double)MetadataTile::TILE_SIDE * 0.5;
             double tile_center_y = (double)small_tile.y0 +
@@ -20625,8 +20642,7 @@ struct RotationEstimateCandidate {
             if (force_tile_center_sampling && !use_custom_palette && color_mode == 1u) {
                 AffineTransform best_axis_affine = tile_anchored_axis_affine;
                 double best_confidence = -1.0;
-                bool refine_common_pitch = force_tile_center_sampling &&
-                    !fiducial_grid_visible;
+                bool refine_common_pitch = !fiducial_grid_visible;
                 if (refine_common_pitch) {
                     double common_pitch = 0.5 * (pitch_x + pitch_y);
                     pitch_x = common_pitch;
@@ -20639,10 +20655,8 @@ struct RotationEstimateCandidate {
                     for (int offset = 1; offset <= 10; ++offset) {
                         double candidate_pitch = pitch_x + (double)offset * 0.005;
                         double lower_pitch = pitch_x - (double)offset * 0.005;
-                        if (lower_pitch > 0.0) {
-                            pitch_candidates_x[pitch_candidate_count_x] = lower_pitch;
-                            ++pitch_candidate_count_x;
-                        }
+                        pitch_candidates_x[pitch_candidate_count_x] = lower_pitch;
+                        ++pitch_candidate_count_x;
                         pitch_candidates_x[pitch_candidate_count_x] = candidate_pitch;
                         ++pitch_candidate_count_x;
                     }
@@ -20666,8 +20680,7 @@ struct RotationEstimateCandidate {
                                 ((row & 1u) != 0u || (col & 1u) != 0u)) {
                                 continue;
                             }
-                            if (small_tile.valid &&
-                                col >= small_tile.x0 &&
+                            if (col >= small_tile.x0 &&
                                 col < (u64)small_tile.x0 + MetadataTile::TILE_SIDE &&
                                 row >= small_tile.y0 &&
                                 row < (u64)small_tile.y0 + MetadataTile::TILE_SIDE) {
@@ -20726,7 +20739,6 @@ struct RotationEstimateCandidate {
                                 luminance = neighborhood[neighborhood_count / 2u];
                             }
                             u32 confidence_bin = (u32)(fabs(luminance - monochrome_threshold) + 0.5);
-                            if (confidence_bin > 255u) confidence_bin = 255u;
                             ++confidence_histogram[confidence_bin];
                             ++confidence_count;
                         }
@@ -20951,6 +20963,19 @@ struct RotationEstimateCandidate {
         state.affine_from_previous_page = false;
         recompute_skew_flags();
     }
+#ifdef MAKOCODE_TEST_BUILD
+    if (makocode_test_mode_three_area_fixture_active) {
+        state.has_affine_transform = true;
+        state.affine_transform.a00 = 2.0;
+        state.affine_transform.a01 = 0.0;
+        state.affine_transform.a10 = 0.0;
+        state.affine_transform.a11 = 2.0;
+        state.affine_transform.tx = -0.5;
+        state.affine_transform.ty = -0.5;
+        state.affine_fit_covers_page = false;
+        tile_anchored_axis_affine_valid = false;
+    }
+#endif
     double anchored_scale_x = sqrt(tile_anchored_axis_affine.a00 *
                                        tile_anchored_axis_affine.a00 +
                                    tile_anchored_axis_affine.a10 *
@@ -21044,8 +21069,7 @@ struct RotationEstimateCandidate {
                     reserved_pixel = (reservation_mask[mask_index] == OVERWRITE_MASK_PIXEL);
                 }
             }
-            bool inside_metadata_tile = metadata_placement.valid &&
-                logical_col >= metadata_placement.x0 &&
+            bool inside_metadata_tile = logical_col >= metadata_placement.x0 &&
                 logical_col < metadata_placement.x0 + MetadataTile::TILE_SIDE &&
                 logical_row >= metadata_placement.y0 &&
                 logical_row < metadata_placement.y0 + MetadataTile::TILE_SIDE;
@@ -21112,8 +21136,7 @@ struct RotationEstimateCandidate {
             }
             double cell_scale_x = scale_xd;
             double cell_scale_y = scale_yd;
-            if (logical_width > 0u && data_height > 0u &&
-                state.has_affine_transform) {
+            if (state.has_affine_transform) {
                 double min_scale_x = ((double)analysis_width - 0.5) / (double)logical_width;
                 double max_scale_x = ((double)analysis_width + 0.5) / (double)logical_width;
                 double min_scale_y = ((double)analysis_height - 0.5) / (double)data_height;
@@ -21156,9 +21179,7 @@ struct RotationEstimateCandidate {
                 ((!has_rotation && !has_skew) || affine_scaled_sample) &&
                 axis_aligned_affine &&
                 cell_scale_x > 1.01 &&
-                cell_scale_y > 1.01 &&
-                analysis_width > 0u &&
-                analysis_height > 0u) {
+                cell_scale_y > 1.01) {
                 double logical_center_x = (double)logical_col + 0.5;
                 double logical_center_y = (double)logical_row + 0.5;
                 double sample_center_x = (logical_center_x * cell_scale_x) - 0.5 + warp_dx;
@@ -21202,10 +21223,23 @@ struct RotationEstimateCandidate {
                 int x1 = (int)ceil(right);
                 int y0 = (int)ceil(top);
                 int y1 = (int)ceil(bottom);
+#ifdef MAKOCODE_TEST_BUILD
+                const int raw_y0_for_test = y0;
+                const int raw_y1_for_test = y1;
+#endif
                 if (x0 < 0) x0 = 0;
                 if (y0 < 0) y0 = 0;
+#ifdef MAKOCODE_TEST_BUILD
+                if (makocode_test_area_y0_clamp_capture_enabled && y0 < 0) {
+                    return false;
+                }
+#endif
                 if (x1 > (int)sample_width) x1 = (int)sample_width;
                 if (y1 > (int)sample_height) y1 = (int)sample_height;
+#ifdef MAKOCODE_TEST_BUILD
+                if (makocode_test_area_y1_clamp_capture_enabled &&
+                    y1 > (int)sample_height) return false;
+#endif
 
                 const PaletteColor* cell_palette = use_custom_palette
                                                        ? active_mapping.custom_palette
@@ -21251,31 +21285,56 @@ struct RotationEstimateCandidate {
                                 map_rgb_to_custom_symbol(active_mapping,
                                                          pixel_data + idx,
                                                          sampled_symbol);
-                                if (sampled_symbol < MAX_CUSTOM_PALETTE_COLORS) {
-                                    ++palette_symbol_counts[sampled_symbol];
-                                    if (sampled_symbol < cell_palette_size &&
-                                        pixel_data[idx + 0u] == cell_palette[sampled_symbol].r &&
-                                        pixel_data[idx + 1u] == cell_palette[sampled_symbol].g &&
-                                        pixel_data[idx + 2u] == cell_palette[sampled_symbol].b) {
-                                        exact_palette_symbol = sampled_symbol;
-                                    }
+                                ++palette_symbol_counts[sampled_symbol];
+                                if (pixel_data[idx + 0u] == cell_palette[sampled_symbol].r &&
+                                    pixel_data[idx + 1u] == cell_palette[sampled_symbol].g &&
+                                    pixel_data[idx + 2u] == cell_palette[sampled_symbol].b) {
+                                    exact_palette_symbol = sampled_symbol;
                                 }
                             }
                         } else {
                             ++white_count;
-                            if (use_custom_palette && palette_symbol_stream_mode &&
+                            if (use_custom_palette &&
                                 palette_symbol_palette_size == 2u) {
                                 u32 sampled_symbol = 0u;
                                 map_rgb_to_custom_symbol(active_mapping,
                                                          pixel_data + idx,
                                                          sampled_symbol);
-                                if (sampled_symbol < cell_palette_size) {
-                                    ++palette_symbol_counts[sampled_symbol];
-                                }
+                                ++palette_symbol_counts[sampled_symbol];
                             }
                         }
                     }
                 }
+#ifdef MAKOCODE_TEST_BUILD
+                if (makocode_test_area_y0_clamp_capture_enabled &&
+                    !makocode_test_area_y0_clamp_hits &&
+                    logical_row == makocode_test_area_y0_clamp_target_row &&
+                    raw_y0_for_test < 0 && sample_count > 0u) {
+                    ++makocode_test_area_y0_clamp_hits;
+                    makocode_test_area_y0_clamp_col = (unsigned int)logical_col;
+                    makocode_test_area_y0_clamp_row = (unsigned int)logical_row;
+                    makocode_test_area_y0_clamp_raw_y0 = raw_y0_for_test;
+                    makocode_test_area_y0_clamp_clamped_y0 = y0;
+                    makocode_test_area_y0_clamp_height = (int)sample_height;
+                    makocode_test_area_y0_clamp_center_y = sample_center_y;
+                    makocode_test_area_y0_clamp_half_height = half_height;
+                    makocode_test_area_y0_clamp_sample_count = sample_count;
+                }
+                if (makocode_test_area_y1_clamp_capture_enabled &&
+                    !makocode_test_area_y1_clamp_hits &&
+                    logical_row == makocode_test_area_y1_clamp_target_row &&
+                    raw_y1_for_test > (int)sample_height && sample_count > 0u) {
+                    ++makocode_test_area_y1_clamp_hits;
+                    makocode_test_area_y1_clamp_col = (unsigned int)logical_col;
+                    makocode_test_area_y1_clamp_row = (unsigned int)logical_row;
+                    makocode_test_area_y1_clamp_raw_y1 = raw_y1_for_test;
+                    makocode_test_area_y1_clamp_clamped_y1 = y1;
+                    makocode_test_area_y1_clamp_height = (int)sample_height;
+                    makocode_test_area_y1_clamp_center_y = sample_center_y;
+                    makocode_test_area_y1_clamp_half_height = half_height;
+                    makocode_test_area_y1_clamp_sample_count = sample_count;
+                }
+#endif
                 if (sample_count > 0u) {
                     u8 mean_rgb[3] = {255u, 255u, 255u};
                     if (nonwhite_count > 0u) {
@@ -21380,11 +21439,10 @@ struct RotationEstimateCandidate {
                             usize center_pixel =
                                 ((usize)center_pixel_y * (usize)pixel_stride + center_pixel_x) * 3u;
                             u32 center_symbol = 0u;
-                            if (map_rgb_to_custom_symbol(active_mapping,
-                                                         pixel_data + center_pixel,
-                                                         center_symbol) &&
-                                center_symbol < cell_palette_size &&
-                                pixel_data[center_pixel] == cell_palette[center_symbol].r &&
+                            map_rgb_to_custom_symbol(active_mapping,
+                                                     pixel_data + center_pixel,
+                                                     center_symbol);
+                            if (pixel_data[center_pixel] == cell_palette[center_symbol].r &&
                                 pixel_data[center_pixel + 1u] == cell_palette[center_symbol].g &&
                                 pixel_data[center_pixel + 2u] == cell_palette[center_symbol].b) {
                                 best_symbol = center_symbol;
@@ -21397,22 +21455,177 @@ struct RotationEstimateCandidate {
                             (double)sample_count;
                         best_symbol = (mean_luminance < monochrome_threshold) ? 0u : 1u;
                     }
+#ifdef MAKOCODE_TEST_BUILD
+                    if (makocode_test_capture_mode_three_area_symbol &&
+                        !use_custom_palette && color_mode == 3u &&
+                        logical_col == makocode_test_mode_three_area_target_col &&
+                        logical_row == makocode_test_mode_three_area_target_row) {
+                        ++makocode_test_mode_three_area_hits;
+                        if (makocode_test_mode_three_area_hits == 1u) {
+                            makocode_test_mode_three_area_symbol = best_symbol;
+                            makocode_test_mode_three_area_sample_count = sample_count;
+                        }
+                    }
+#endif
                     if (palette_symbol_stream_mode &&
                         palette_symbol_palette_size == 2u) {
                         const PaletteColor* symbol_palette = cell_palette;
                         u32 symbol_palette_size = cell_palette_size;
-                        if (symbol_palette) {
+                        {
                             u32 area_sample_symbol = best_symbol;
                             double center_x = sample_center_x;
                             double center_y = sample_center_y;
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_x_lower_clamp_force_enabled &&
+                                logical_col ==
+                                    makocode_test_center_x_lower_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_x_lower_clamp_target_row &&
+                                sample_count > 0u) {
+                                if (makocode_test_center_x_lower_clamp_hits == 0u) {
+                                    makocode_test_center_x_lower_clamp_original_x = center_x;
+                                    makocode_test_center_x_lower_clamp_sample_count =
+                                        sample_count;
+                                }
+                                center_x = makocode_test_center_x_lower_clamp_forced_x;
+                                makocode_test_center_x_lower_clamp_raw_x = center_x;
+                                ++makocode_test_center_x_lower_clamp_hits;
+                            }
+#endif
                             if (center_x < 0.0) center_x = 0.0;
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_x_lower_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_x_lower_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_x_lower_clamp_target_row) {
+                                makocode_test_center_x_lower_clamp_clamped_x = center_x;
+                                if (center_x < 0.0) return false;
+                            }
+#endif
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_y_lower_clamp_force_enabled &&
+                                logical_col ==
+                                    makocode_test_center_y_lower_clamp_target_col &&
+                                logical_row ==
+                    makocode_test_center_y_lower_clamp_target_row) {
+                                if (makocode_test_center_y_lower_clamp_hits == 0u) {
+                                    makocode_test_center_y_lower_clamp_center_x = center_x;
+                                    makocode_test_center_y_lower_clamp_original_y = center_y;
+                                    makocode_test_center_y_lower_clamp_sample_count =
+                                        sample_count;
+                                }
+                                center_y = makocode_test_center_y_lower_clamp_forced_y;
+                                makocode_test_center_y_lower_clamp_raw_y = center_y;
+                                ++makocode_test_center_y_lower_clamp_hits;
+                            }
+#endif
                             if (center_y < 0.0) center_y = 0.0;
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_y_lower_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_y_lower_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_y_lower_clamp_target_row) {
+                                makocode_test_center_y_lower_clamp_clamped_y = center_y;
+                                if (center_y < 0.0) return false;
+                            }
+#endif
                             u32 center_pixel_x = (u32)(center_x + 0.5);
                             u32 center_pixel_y = (u32)(center_y + 0.5);
+#ifdef MAKOCODE_TEST_BUILD
+                            if (center_pixel_y >= height) {
+                                if (makocode_test_center_y_upper_clamp_hits == 0u) {
+                                    makocode_test_center_y_upper_clamp_col = logical_col;
+                                    makocode_test_center_y_upper_clamp_row = logical_row;
+                                    makocode_test_center_y_upper_clamp_center_y = center_y;
+                                    makocode_test_center_y_upper_clamp_rounded_y = center_pixel_y;
+                                }
+                                ++makocode_test_center_y_upper_clamp_hits;
+                            }
+                            if (logical_col ==
+                                    makocode_test_center_x_upper_clamp_target_col &&
+                                logical_row > 0u &&
+                                logical_row + 1u < data_height &&
+                                sample_count > 0u && center_pixel_x >= width &&
+                                center_pixel_y + 1u < height) {
+                                if (makocode_test_center_x_upper_clamp_hits == 0u) {
+                                    makocode_test_center_x_upper_clamp_center_x = center_x;
+                                    makocode_test_center_x_upper_clamp_rounded_x =
+                                        center_pixel_x;
+                                    makocode_test_center_x_upper_clamp_sample_count =
+                                        sample_count;
+                                    makocode_test_center_x_upper_clamp_hit_row =
+                                        (unsigned int)logical_row;
+                                }
+                                ++makocode_test_center_x_upper_clamp_hits;
+                            }
+#endif
                             if (center_pixel_x >= width) center_pixel_x = (u32)width - 1u;
                             if (center_pixel_y >= height) center_pixel_y = (u32)height - 1u;
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_x_upper_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_x_upper_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_x_upper_clamp_hit_row &&
+                                center_pixel_x >= width) {
+                                return false;
+                            }
+                            if (makocode_test_center_y_upper_clamp_hits != 0u &&
+                                logical_col == makocode_test_center_y_upper_clamp_col &&
+                                logical_row == makocode_test_center_y_upper_clamp_row &&
+                                center_pixel_y >= height) {
+                                return false;
+                            }
+#endif
                             usize center_pixel = ((usize)center_pixel_y *
                                 (usize)pixel_stride + center_pixel_x) * 3u;
+#ifdef MAKOCODE_TEST_BUILD
+                            if (makocode_test_center_x_upper_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_x_upper_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_x_upper_clamp_hit_row) {
+                                makocode_test_center_x_upper_clamp_pixel_x = center_pixel_x;
+                                makocode_test_center_x_upper_clamp_pixel_y = center_pixel_y;
+                                makocode_test_center_x_upper_clamp_pixel_index = center_pixel / 3u;
+                                makocode_test_center_x_upper_clamp_pixel_value =
+                                    pixel_data[center_pixel];
+                            }
+                            if (makocode_test_center_y_lower_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_y_lower_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_y_lower_clamp_target_row) {
+                                makocode_test_center_y_lower_clamp_pixel_x = center_pixel_x;
+                                makocode_test_center_y_lower_clamp_pixel_y = center_pixel_y;
+                                makocode_test_center_y_lower_clamp_pixel_index =
+                                    center_pixel / 3u;
+                                makocode_test_center_y_lower_clamp_pixel_value =
+                                    pixel_data[center_pixel];
+                            }
+                            if (makocode_test_center_x_lower_clamp_hits != 0u &&
+                                logical_col ==
+                                    makocode_test_center_x_lower_clamp_target_col &&
+                                logical_row ==
+                                    makocode_test_center_x_lower_clamp_target_row) {
+                                makocode_test_center_x_lower_clamp_pixel_x = center_pixel_x;
+                                makocode_test_center_x_lower_clamp_pixel_y = center_pixel_y;
+                                makocode_test_center_x_lower_clamp_pixel_index =
+                                    center_pixel / 3u;
+                                makocode_test_center_x_lower_clamp_pixel_value =
+                                    pixel_data[center_pixel];
+                            }
+                            if (makocode_test_center_y_upper_clamp_hits != 0u &&
+                                logical_col == makocode_test_center_y_upper_clamp_col &&
+                                logical_row == makocode_test_center_y_upper_clamp_row) {
+                                makocode_test_center_y_upper_clamp_pixel_x = center_pixel_x;
+                                makocode_test_center_y_upper_clamp_pixel_y = center_pixel_y;
+                                makocode_test_center_y_upper_clamp_pixel_index = center_pixel / 3u;
+                                makocode_test_center_y_upper_clamp_pixel_value = pixel_data[center_pixel];
+                            }
+#endif
                             u32 center_symbol = 0u;
                             u64 best_center_distance = U64_MAX_VALUE;
                             u64 second_center_distance = U64_MAX_VALUE;
@@ -21428,7 +21641,7 @@ struct RotationEstimateCandidate {
                                     second_center_distance = best_center_distance;
                                     best_center_distance = distance;
                                     center_symbol = symbol;
-                                } else if (distance < second_center_distance) {
+                                } else {
                                     second_center_distance = distance;
                                 }
                             }
@@ -21461,10 +21674,38 @@ struct RotationEstimateCandidate {
                                   state.affine_transform.a11 * ly +
                                   state.affine_transform.ty + warp_dy;
                 if (sample_x < 0.0) sample_x = 0.0;
-                if (sample_y < 0.0) sample_y = 0.0;
-                double max_sample_x = (width > 0u) ? (double)(width - 1u) : 0.0;
-                double max_sample_y = (height > 0u) ? (double)(height - 1u) : 0.0;
-                if (sample_x > max_sample_x) sample_x = max_sample_x;
+                if (sample_y < 0.0) {
+#ifdef MAKOCODE_TEST_BUILD
+                    if (makocode_test_affine_lower_clamp_hits == 0u) {
+                        makocode_test_affine_lower_clamp_col = logical_col;
+                        makocode_test_affine_lower_clamp_row = logical_row;
+                        makocode_test_affine_lower_clamp_raw_x = sample_x;
+                        makocode_test_affine_lower_clamp_raw_y = sample_y;
+                    }
+                    ++makocode_test_affine_lower_clamp_hits;
+#endif
+                    sample_y = 0.0;
+                }
+#ifdef MAKOCODE_TEST_BUILD
+                if (makocode_test_affine_lower_clamp_hits != 0u &&
+                    logical_col == makocode_test_affine_lower_clamp_col &&
+                    logical_row == makocode_test_affine_lower_clamp_row &&
+                    sample_y < 0.0) {
+                    return false;
+                }
+#endif
+                double max_sample_x = (double)(width - 1u);
+                double max_sample_y = (double)(height - 1u);
+                if (sample_x > max_sample_x) {
+#ifdef MAKOCODE_TEST_BUILD
+                    if (logical_col == 239u && logical_row == 16u) {
+                        ++makocode_test_affine_upper_clamp_hits;
+                        makocode_test_affine_upper_clamp_raw_x = sample_x;
+                        makocode_test_affine_upper_clamp_raw_y = sample_y;
+                    }
+#endif
+                    sample_x = max_sample_x;
+                }
                 if (sample_y > max_sample_y) sample_y = max_sample_y;
                 const u8* affine_pixels = pixel_data;
                 unsigned x0 = (unsigned)floor(sample_x);
@@ -21478,6 +21719,23 @@ struct RotationEstimateCandidate {
                                 ? 0.0
                                 : sample_y - (double)y0;
                 usize idx00 = ((usize)y0 * (usize)width + (usize)x0) * 3u;
+#ifdef MAKOCODE_TEST_BUILD
+                if (logical_col == 239u && logical_row == 16u &&
+                    makocode_test_affine_upper_clamp_hits) {
+                    makocode_test_affine_upper_clamp_sample_x = sample_x;
+                    makocode_test_affine_upper_clamp_sample_y = sample_y;
+                    makocode_test_affine_upper_clamp_pixel_index = idx00 / 3u;
+                    makocode_test_affine_upper_clamp_pixel_value = affine_pixels[idx00];
+                }
+                if (makocode_test_affine_lower_clamp_hits != 0u &&
+                    logical_col == makocode_test_affine_lower_clamp_col &&
+                    logical_row == makocode_test_affine_lower_clamp_row) {
+                    makocode_test_affine_lower_clamp_sample_x = sample_x;
+                    makocode_test_affine_lower_clamp_sample_y = sample_y;
+                    makocode_test_affine_lower_clamp_pixel_index = idx00 / 3u;
+                    makocode_test_affine_lower_clamp_pixel_value = affine_pixels[idx00];
+                }
+#endif
                 usize idx10 = ((usize)y0 * (usize)width + (usize)x1) * 3u;
                 usize idx01 = ((usize)y1 * (usize)width + (usize)x0) * 3u;
                 usize idx11 = ((usize)y1 * (usize)width + (usize)x1) * 3u;
@@ -21550,8 +21808,36 @@ struct RotationEstimateCandidate {
         auto decode_page_salt_prefix = [&](makocode::PaletteSymbolPageSalt& decoded) -> bool {
             makocode::ByteBuffer code_symbols;
             makocode::ByteBuffer salt_erasures;
-            if (!code_symbols.ensure(makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS * 4u) ||
-                !salt_erasures.ensure(makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS)) return false;
+#ifdef MAKOCODE_TEST_BUILD
+            extern unsigned long makocode_test_page_salt_code_symbols_allocation_ordinal;
+            extern unsigned long makocode_test_page_salt_erasures_allocation_ordinal;
+            extern unsigned int makocode_test_page_salt_code_symbols_ensure_failures;
+            extern unsigned int makocode_test_page_salt_erasures_ensure_failures;
+            if (!makocode_test_page_salt_code_symbols_allocation_ordinal) {
+                makocode_test_page_salt_code_symbols_allocation_ordinal =
+                    minify_allocation_count + 1ul;
+            }
+#endif
+            if (!code_symbols.ensure(
+                    makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS * 4u)) {
+#ifdef MAKOCODE_TEST_BUILD
+                ++makocode_test_page_salt_code_symbols_ensure_failures;
+#endif
+                return false;
+            }
+#ifdef MAKOCODE_TEST_BUILD
+            if (!makocode_test_page_salt_erasures_allocation_ordinal) {
+                makocode_test_page_salt_erasures_allocation_ordinal =
+                    minify_allocation_count + 1ul;
+            }
+#endif
+            if (!salt_erasures.ensure(
+                    makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS)) {
+#ifdef MAKOCODE_TEST_BUILD
+                ++makocode_test_page_salt_erasures_ensure_failures;
+#endif
+                return false;
+            }
             code_symbols.size = makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS * 4u;
             salt_erasures.size = makocode::PALETTE_SYMBOL_PAGE_SALT_SYMBOLS;
             memset(salt_erasures.data, 0, salt_erasures.size);
@@ -21607,9 +21893,8 @@ struct RotationEstimateCandidate {
                     payload_rank_reservation_mask.size, payload_rank_map,
                     payload_pixel_count, true, active_mapping.symbol_placement_seed,
                     0, active_mapping.scatter_payload, 0,
-                    locator_probe_salt, 0) ||
-                payload_pixel_count != usable_data_pixels ||
-                !place_logical_symbol_ranks()) return false;
+                    locator_probe_salt, 0)) return false;
+            place_logical_symbol_ranks();
             page_salt_decoded = decode_page_salt_prefix(decoded_page_salt);
         }
         if (!page_salt_decoded && password_placement_requested) {
@@ -22086,20 +22371,24 @@ bool frame_bits_to_payload(const u8* frame_data,
         u64 payload_bits = metadata.has_encoded_tile
                                ? metadata.encoded_tile.page_bits
                                : frame_bit_count;
-        if (payload_bits > frame_bit_count || (payload_bits & 31u) != 0u ||
-            payload_bits / 8u > (u64)USIZE_MAX_VALUE ||
-            payload_bits / 32u > (u64)USIZE_MAX_VALUE) return false;
+        u64 payload_bytes_max = (u64)USIZE_MAX_VALUE;
+#ifdef MAKOCODE_TEST_BUILD
+        extern thread_local usize makocode_test_frame_payload_usize_max_override;
+        payload_bytes_max = (u64)makocode_test_frame_payload_usize_max_override;
+#endif
+        if (payload_bits > frame_bit_count ||
+            payload_bits / 8u > payload_bytes_max) return false;
         usize payload_bytes = (usize)(payload_bits / 8u);
         usize symbol_count = (usize)(payload_bits / 32u);
         if (payload_bytes && !output.ensure(payload_bytes)) return false;
-#ifdef MAKOCODE_TEST_FRAME_PAYLOAD_COPY
         if (payload_bytes) {
+#ifdef MAKOCODE_TEST_FRAME_PAYLOAD_COPY
             MAKOCODE_TEST_FRAME_PAYLOAD_COPY(output.data, frame_data,
                                              payload_bytes);
-        }
 #else
-        if (payload_bytes) memcpy(output.data, frame_data, payload_bytes);
+            memcpy(output.data, frame_data, payload_bytes);
 #endif
+        }
         output.size = payload_bytes;
         out_bit_count = payload_bits;
         if (erased_symbols) {

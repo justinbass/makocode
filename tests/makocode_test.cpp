@@ -51,6 +51,27 @@ static unsigned long minify_allocation_count=0;
 static unsigned long minify_allocation_failure_at=0;
 static unsigned long minify_allocation_failure_size=0;
 static unsigned long minify_allocation_throw_at=0;
+static bool makocode_test_fail_next_palette_text_allocation=false;
+static unsigned int makocode_test_palette_text_failure_count=8u;
+static unsigned int makocode_test_palette_text_allocation_failure_hits=0u;
+static bool makocode_test_mode_three_area_fixture_active=false;
+static bool makocode_test_capture_monochrome_threshold=false;
+static unsigned int makocode_test_monochrome_threshold_capture_hits=0u;
+static double makocode_test_monochrome_threshold_value=0.0;
+static bool makocode_test_capture_palette_slot_two=false;
+static unsigned int makocode_test_palette_slot_two_capture_hits=0u;
+static unsigned char makocode_test_palette_slot_two_r=0u;
+static unsigned char makocode_test_palette_slot_two_g=0u;
+static unsigned char makocode_test_palette_slot_two_b=0u;
+static unsigned int makocode_test_palette_slot_two_captured_count=0u;
+static unsigned char makocode_test_palette_slot_two_captured_custom=0u;
+static unsigned char makocode_test_palette_slot_two_captured_mode=0u;
+static bool makocode_test_capture_mode_three_area_symbol=false;
+static unsigned int makocode_test_mode_three_area_target_col=0xFFFFFFFFu;
+static unsigned int makocode_test_mode_three_area_target_row=0xFFFFFFFFu;
+static unsigned int makocode_test_mode_three_area_hits=0u;
+static unsigned int makocode_test_mode_three_area_symbol=0xFFFFFFFFu;
+static unsigned long long makocode_test_mode_three_area_sample_count=0u;
 extern "C" char* makocode_test_last_realpath_result=nullptr;
 static unsigned long makocode_test_realpath_free_count=0ul;
 unsigned int makocode_test_decode_payload_extraction_failures=0u;
@@ -63,6 +84,10 @@ unsigned int makocode_test_decode_no_recovery_password_failures=0u;
 unsigned int makocode_test_decode_header_recovery_unmasked_failures=0u;
 bool makocode_test_force_header_recovery_unmasked_container_candidate=false;
 unsigned int makocode_test_decode_header_recovery_unmasked_successes=0u;
+unsigned long makocode_test_page_salt_code_symbols_allocation_ordinal=0ul;
+unsigned long makocode_test_page_salt_erasures_allocation_ordinal=0ul;
+unsigned int makocode_test_page_salt_code_symbols_ensure_failures=0u;
+unsigned int makocode_test_page_salt_erasures_ensure_failures=0u;
 static volatile sig_atomic_t test_password_sigtstp_received = 0;
 bool makocode_test_force_unsupported_payload_format=false;
 bool makocode_test_force_default_palette_profile=false;
@@ -116,6 +141,92 @@ extern "C" void makocode_test_free(void* ptr);
 extern char** environ;
 
 #include "../src/makocode_common.hpp"
+thread_local usize makocode_test_frame_payload_usize_max_override =
+    USIZE_MAX_VALUE;
+static unsigned int makocode_test_affine_upper_clamp_hits = 0u;
+static double makocode_test_affine_upper_clamp_raw_x = 0.0;
+static double makocode_test_affine_upper_clamp_raw_y = 0.0;
+static double makocode_test_affine_upper_clamp_sample_x = 0.0;
+static double makocode_test_affine_upper_clamp_sample_y = 0.0;
+static usize makocode_test_affine_upper_clamp_pixel_index = 0u;
+static u8 makocode_test_affine_upper_clamp_pixel_value = 0u;
+static unsigned int makocode_test_affine_lower_clamp_hits = 0u;
+static unsigned int makocode_test_affine_lower_clamp_col = 0u;
+static unsigned int makocode_test_affine_lower_clamp_row = 0u;
+static double makocode_test_affine_lower_clamp_raw_x = 0.0;
+static double makocode_test_affine_lower_clamp_raw_y = 0.0;
+static double makocode_test_affine_lower_clamp_sample_x = 0.0;
+static double makocode_test_affine_lower_clamp_sample_y = 0.0;
+static usize makocode_test_affine_lower_clamp_pixel_index = 0u;
+static u8 makocode_test_affine_lower_clamp_pixel_value = 0u;
+static unsigned int makocode_test_center_y_upper_clamp_hits = 0u;
+static unsigned int makocode_test_center_y_upper_clamp_col = 0u;
+static unsigned int makocode_test_center_y_upper_clamp_row = 0u;
+static double makocode_test_center_y_upper_clamp_center_y = 0.0;
+static u32 makocode_test_center_y_upper_clamp_rounded_y = 0u;
+static u32 makocode_test_center_y_upper_clamp_pixel_x = 0u;
+static u32 makocode_test_center_y_upper_clamp_pixel_y = 0u;
+static usize makocode_test_center_y_upper_clamp_pixel_index = 0u;
+static u8 makocode_test_center_y_upper_clamp_pixel_value = 0u;
+static bool makocode_test_area_y1_clamp_capture_enabled = false;
+static unsigned int makocode_test_area_y1_clamp_target_row = 0xFFFFFFFFu;
+static unsigned int makocode_test_area_y1_clamp_hits = 0u;
+static unsigned int makocode_test_area_y1_clamp_col = 0u;
+static unsigned int makocode_test_area_y1_clamp_row = 0u;
+static int makocode_test_area_y1_clamp_raw_y1 = 0;
+static int makocode_test_area_y1_clamp_clamped_y1 = 0;
+static int makocode_test_area_y1_clamp_height = 0;
+static double makocode_test_area_y1_clamp_center_y = 0.0;
+static double makocode_test_area_y1_clamp_half_height = 0.0;
+static u64 makocode_test_area_y1_clamp_sample_count = 0u;
+static bool makocode_test_area_y0_clamp_capture_enabled = false;
+static unsigned int makocode_test_area_y0_clamp_target_row = 0xFFFFFFFFu;
+static unsigned int makocode_test_area_y0_clamp_hits = 0u;
+static unsigned int makocode_test_area_y0_clamp_col = 0u;
+static unsigned int makocode_test_area_y0_clamp_row = 0u;
+static int makocode_test_area_y0_clamp_raw_y0 = 0;
+static int makocode_test_area_y0_clamp_clamped_y0 = 0;
+static int makocode_test_area_y0_clamp_height = 0;
+static double makocode_test_area_y0_clamp_center_y = 0.0;
+static double makocode_test_area_y0_clamp_half_height = 0.0;
+static u64 makocode_test_area_y0_clamp_sample_count = 0u;
+static unsigned int makocode_test_center_x_lower_clamp_hits = 0u;
+static unsigned int makocode_test_center_x_lower_clamp_target_col = 0xFFFFFFFFu;
+static unsigned int makocode_test_center_x_lower_clamp_target_row = 0xFFFFFFFFu;
+static bool makocode_test_center_x_lower_clamp_force_enabled = false;
+static double makocode_test_center_x_lower_clamp_forced_x = -0.6;
+static double makocode_test_center_x_lower_clamp_original_x = 0.0;
+static double makocode_test_center_x_lower_clamp_raw_x = 0.0;
+static double makocode_test_center_x_lower_clamp_clamped_x = 0.0;
+static u64 makocode_test_center_x_lower_clamp_sample_count = 0u;
+static u32 makocode_test_center_x_lower_clamp_pixel_x = 0u;
+static u32 makocode_test_center_x_lower_clamp_pixel_y = 0u;
+static usize makocode_test_center_x_lower_clamp_pixel_index = 0u;
+static u8 makocode_test_center_x_lower_clamp_pixel_value = 0u;
+static unsigned int makocode_test_center_y_lower_clamp_hits = 0u;
+static unsigned int makocode_test_center_y_lower_clamp_target_col = 0xFFFFFFFFu;
+static unsigned int makocode_test_center_y_lower_clamp_target_row = 0xFFFFFFFFu;
+static bool makocode_test_center_y_lower_clamp_force_enabled = false;
+static double makocode_test_center_y_lower_clamp_forced_y = -0.6;
+static double makocode_test_center_y_lower_clamp_center_x = 0.0;
+static double makocode_test_center_y_lower_clamp_original_y = 0.0;
+static double makocode_test_center_y_lower_clamp_raw_y = 0.0;
+static double makocode_test_center_y_lower_clamp_clamped_y = 0.0;
+static u64 makocode_test_center_y_lower_clamp_sample_count = 0u;
+static u32 makocode_test_center_y_lower_clamp_pixel_x = 0u;
+static u32 makocode_test_center_y_lower_clamp_pixel_y = 0u;
+static usize makocode_test_center_y_lower_clamp_pixel_index = 0u;
+static u8 makocode_test_center_y_lower_clamp_pixel_value = 0u;
+static unsigned int makocode_test_center_x_upper_clamp_hits = 0u;
+static unsigned int makocode_test_center_x_upper_clamp_target_col = 0xFFFFFFFFu;
+static unsigned int makocode_test_center_x_upper_clamp_hit_row = 0xFFFFFFFFu;
+static double makocode_test_center_x_upper_clamp_center_x = 0.0;
+static u32 makocode_test_center_x_upper_clamp_rounded_x = 0u;
+static u64 makocode_test_center_x_upper_clamp_sample_count = 0u;
+static u32 makocode_test_center_x_upper_clamp_pixel_x = 0u;
+static u32 makocode_test_center_x_upper_clamp_pixel_y = 0u;
+static usize makocode_test_center_x_upper_clamp_pixel_index = 0u;
+static u8 makocode_test_center_x_upper_clamp_pixel_value = 0u;
 static thread_local unsigned int makocode_test_null_zero_memcpy_calls = 0u;
 static thread_local unsigned int makocode_test_null_zero_erasure_memcpy_calls = 0u;
 #define MAKOCODE_TEST_FRAME_PAYLOAD_COPY(destination, source, size) \
@@ -4534,34 +4645,49 @@ static void make_affine_scan(const fs::path& source_path,const fs::path& output_
                              unsigned width,unsigned height,double pitch,double ox,double oy,
                              unsigned low=60,unsigned span=174,bool blur=false,bool external_streaks=false){
     PpmImage source=read_ppm(source_path);
-    require(source.width==80&&source.height==80,"scan source must be 80x80");
-    std::vector<unsigned char> base(static_cast<size_t>(width)*height);
+    require(source.width>0u&&source.height>0u,"scan source must have nonzero dimensions");
+    std::vector<unsigned char> base(static_cast<size_t>(width)*height*3u);
     const double subsamples[4]={0.125,0.375,0.625,0.875};
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x){
-        unsigned total=0;
+        unsigned totals[3]={0u,0u,0u};
         for(double sy:subsamples)for(double sx:subsamples){
             int col=static_cast<int>(std::floor((x+sx-ox)/pitch));
             int row=static_cast<int>(std::floor((y+sy-oy)/pitch));
-            if(col>=0&&col<80&&row>=0&&row<80){
-                unsigned value=static_cast<unsigned char>(source.pixels[(static_cast<size_t>(row)*80+col)*3]);
-                total+=low+static_cast<unsigned>(std::floor(static_cast<double>(span)*value/255.0+0.5));
-            }else total+=234;
+            if(col>=0&&static_cast<unsigned>(col)<source.width&&
+               row>=0&&static_cast<unsigned>(row)<source.height){
+                size_t source_pixel=(static_cast<size_t>(row)*source.width+
+                                     static_cast<size_t>(col))*3u;
+                for(unsigned channel=0u;channel<3u;++channel){
+                    unsigned value=static_cast<unsigned char>(source.pixels[source_pixel+channel]);
+                    totals[channel]+=low+static_cast<unsigned>(std::floor(static_cast<double>(span)*value/255.0+0.5));
+                }
+            }else for(unsigned channel=0u;channel<3u;++channel)totals[channel]+=234u;
         }
-        base[static_cast<size_t>(y)*width+x]=static_cast<unsigned char>(std::floor(total/16.0+0.5));
+        size_t output_pixel=(static_cast<size_t>(y)*width+x)*3u;
+        for(unsigned channel=0u;channel<3u;++channel){
+            base[output_pixel+channel]=static_cast<unsigned char>(std::floor(totals[channel]/16.0+0.5));
+        }
     }
     std::vector<unsigned char> result=base;
     if(blur&&width>2&&height>2){
         for(unsigned y=1;y+1<height;++y)for(unsigned x=1;x+1<width;++x){
-            size_t i=static_cast<size_t>(y)*width+x;
-            double v=.75*base[i]+.0625*(base[i-1]+base[i+1]+base[i-width]+base[i+width]);
-            result[i]=static_cast<unsigned char>(std::floor(v+0.5));
+            size_t i=(static_cast<size_t>(y)*width+x)*3u;
+            for(unsigned channel=0u;channel<3u;++channel){
+                double v=.75*base[i+channel]+.0625*(base[i-3u+channel]+base[i+3u+channel]+
+                    base[i-(size_t)width*3u+channel]+base[i+(size_t)width*3u+channel]);
+                result[i+channel]=static_cast<unsigned char>(std::floor(v+0.5));
+            }
         }
     }
     if(external_streaks){
-        for(unsigned y=20;y<23;++y)result[static_cast<size_t>(y)*width+(width-1)]=60;
-        for(unsigned x=20;x<23;++x)result[static_cast<size_t>(height-1)*width+x]=60;
+        for(unsigned y=20;y<23;++y)for(unsigned channel=0u;channel<3u;++channel)
+            result[(static_cast<size_t>(y)*width+(width-1))*3u+channel]=60u;
+        for(unsigned x=20;x<23;++x)for(unsigned channel=0u;channel<3u;++channel)
+            result[((static_cast<size_t>(height-1)*width+x)*3u)+channel]=60u;
     }
-    write_gray_ppm(output_path,width,height,result);
+    std::string data="P6\n"+std::to_string(width)+" "+std::to_string(height)+"\n255\n";
+    data.append(reinterpret_cast<const char*>(result.data()),result.size());
+    write_file(output_path,data);
 }
 
 static void make_oriented_scan(PpmImage source,const fs::path& output,double degrees,
@@ -10192,6 +10318,9 @@ static std::vector<TestCase> build_cases() {
                      "Nearest affine fallback handles a custom palette",
                      [](const fs::path&) {
         const std::string id = "1078_affine_fallback_nearest_custom_palette";
+        const unsigned page_side = 240u;
+        const unsigned last_page_coordinate = page_side - 1u;
+        const unsigned lower_clamp_col = (page_side * 181u) / 240u;
         fs::path work = make_work_dir(id);
         fs::path payload = work / "payload.bin";
         fs::path pages = work / "pages";
@@ -10200,7 +10329,8 @@ static std::vector<TestCase> build_cases() {
         const char palette_text[] = "White Black";
         ProcessResult encoded = run_cli(
             work, encode_file_args(payload, pages, "page",
-                                   {"--page-width=240", "--page-height=240",
+                                   {"--page-width=" + std::to_string(page_side),
+                                    "--page-height=" + std::to_string(page_side),
                                     "--ecc=fill",
                                     "--palette", palette_text}),
             "encode");
@@ -10257,6 +10387,626 @@ static std::vector<TestCase> build_cases() {
                     read_le_u32(frame_bits.data + target_symbol_slot * 4u) == 25u &&
                     frame_erasure_bits.data[target_symbol_slot] == 1u,
                 id + ": nearest affine sampling changed target symbol slot 2783");
+
+        fs::path height_719_scan = work / "height_719.ppm";
+        ProcessResult height_719_transform = run_transform(
+            work, {"transform", "--input", page_paths[0], "--output",
+                   height_719_scan.string(), "--scale-x", "3.0", "--scale-y",
+                   std::to_string((double)(page_side * 3u - 1u) /
+                                  (double)page_side)},
+            "height_719");
+        expect_success(height_719_transform, id + " height-719 transform");
+        PpmImage height_719_image = read_ppm(height_719_scan);
+        require(height_719_image.width == page_side * 3u &&
+                    height_719_image.height == page_side * 3u - 1u,
+                id + ": height-719 transform produced " +
+                    std::to_string(height_719_image.width) + "x" +
+                    std::to_string(height_719_image.height));
+        makocode::ByteBuffer reference_input, reference_frame, reference_erasures;
+        require(read_entire_file(page_paths[0].c_str(), reference_input),
+                id + ": could not read reference page");
+        u64 reference_frame_bits = 0u, reference_capacity_bits = 0u;
+        PpmParserState reference_state;
+        const bool reference_extracted = ppm_extract_frame_bits(
+            reference_input, mapping, reference_frame, reference_frame_bits,
+            reference_state, true, nullptr, 1u, &reference_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false,
+            &reference_capacity_bits);
+        makocode::ByteBuffer height_719_input, height_719_frame, height_719_erasures;
+        require(read_entire_file(height_719_scan.c_str(), height_719_input),
+                id + ": could not read height-719 scan");
+        u64 height_719_frame_bits = 0u, height_719_capacity_bits = 0u;
+        PpmParserState height_719_state;
+        const bool height_719_extracted = ppm_extract_frame_bits(
+            height_719_input, mapping, height_719_frame, height_719_frame_bits,
+            height_719_state, true, nullptr, 1u, &height_719_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false,
+            &height_719_capacity_bits);
+        require(reference_extracted && height_719_extracted &&
+                    reference_state.has_encoded_tile &&
+                    height_719_state.has_encoded_tile &&
+                    reference_capacity_bits > 0u &&
+                    height_719_capacity_bits == reference_capacity_bits,
+                id + ": y-scale rounding changed page capacity: reference=" +
+                    std::to_string(reference_capacity_bits) + " transformed=" +
+                    std::to_string(height_719_capacity_bits) + " frame_bits=" +
+                    std::to_string(height_719_frame_bits));
+
+        const unsigned clamp_scan_width = scaled.width - 4u;
+        std::string clamp_scan_data = "P6\n" + std::to_string(clamp_scan_width) +
+                                      " " + std::to_string(cropped_height) + "\n255\n";
+        clamp_scan_data.reserve(clamp_scan_data.size() +
+                                static_cast<size_t>(clamp_scan_width) *
+                                    cropped_height * 3u);
+        for (unsigned y = 0u; y < scaled.height; ++y) {
+            size_t row_start =
+                (static_cast<size_t>(y) * scaled.width + 2u) * 3u;
+            clamp_scan_data.append(scaled.pixels, row_start,
+                                   static_cast<size_t>(clamp_scan_width) * 3u);
+        }
+        fs::path clamp_scan = work / "affine_right_edge.ppm";
+        write_file(clamp_scan, clamp_scan_data);
+        makocode::ByteBuffer clamp_input, clamp_frame_bits, clamp_erasures;
+        require(read_entire_file(clamp_scan.c_str(), clamp_input),
+                id + ": could not read right-edge clamp scan");
+        u64 clamp_frame_bit_count = 0u;
+        PpmParserState clamp_state;
+        makocode_test_affine_upper_clamp_hits = 0u;
+        makocode_test_affine_upper_clamp_raw_x = 0.0;
+        makocode_test_affine_upper_clamp_raw_y = 0.0;
+        makocode_test_affine_upper_clamp_sample_x = 0.0;
+        makocode_test_affine_upper_clamp_sample_y = 0.0;
+        makocode_test_affine_upper_clamp_pixel_index = 0u;
+        makocode_test_affine_upper_clamp_pixel_value = 0u;
+        const bool clamp_extracted = ppm_extract_frame_bits(
+            clamp_input, mapping, clamp_frame_bits, clamp_frame_bit_count,
+            clamp_state, true, nullptr, 1u, &clamp_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false);
+        const unsigned int clamp_hits = makocode_test_affine_upper_clamp_hits;
+        const double clamp_raw_x = makocode_test_affine_upper_clamp_raw_x;
+        const double clamp_raw_y = makocode_test_affine_upper_clamp_raw_y;
+        const double clamp_sample_x = makocode_test_affine_upper_clamp_sample_x;
+        const double clamp_sample_y = makocode_test_affine_upper_clamp_sample_y;
+        const usize clamp_pixel_index = makocode_test_affine_upper_clamp_pixel_index;
+        const u8 clamp_pixel_value = makocode_test_affine_upper_clamp_pixel_value;
+        makocode_test_affine_upper_clamp_hits = 0u;
+        require(clamp_extracted && clamp_state.has_affine_transform &&
+                    clamp_frame_bit_count > 0u,
+                id + ": right-edge affine extraction did not produce a frame");
+        const unsigned clamp_y0 = (unsigned)floor(clamp_sample_y);
+        const usize expected_clamp_index =
+            (usize)clamp_y0 * (usize)clamp_scan_width + clamp_scan_width - 1u;
+        const u8 expected_clamp_value =
+            (u8)scaled.pixels[(static_cast<size_t>(clamp_y0) * scaled.width +
+                               scaled.width - 3u) * 3u];
+        const u8 expected_unclamped_value =
+            (u8)scaled.pixels[(static_cast<size_t>(clamp_y0 + 1u) * scaled.width +
+                               2u) * 3u];
+        require(clamp_hits > 0u &&
+                    clamp_raw_y >= 0.0 && clamp_raw_y < (double)(scaled.height - 1u) &&
+                    clamp_raw_x < (double)clamp_scan_width + 1.0 &&
+                    clamp_raw_x > (double)(clamp_scan_width - 1u) &&
+                    clamp_sample_x == (double)(clamp_scan_width - 1u) &&
+                    clamp_pixel_index == expected_clamp_index &&
+                    clamp_pixel_value == expected_clamp_value &&
+                    expected_clamp_value != expected_unclamped_value,
+                id + ": rightmost logical sample did not select the distinct clamped edge pixel; raw=" +
+                    std::to_string(clamp_raw_x) + "," + std::to_string(clamp_raw_y) +
+                    " sample=" + std::to_string(clamp_sample_x) + "," +
+                    std::to_string(clamp_sample_y) + " index=" +
+                    std::to_string(clamp_pixel_index) + " value=" +
+                    std::to_string(clamp_pixel_value) + " expected=" +
+                    std::to_string(expected_clamp_value) + " alias=" +
+                    std::to_string(expected_unclamped_value));
+
+        const unsigned lower_scan_width = scaled.width - 2u;
+        const unsigned lower_scan_height = scaled.height - 2u;
+        std::string lower_scan_data = "P6\n" + std::to_string(lower_scan_width) +
+                                      " " + std::to_string(lower_scan_height) + "\n255\n";
+        lower_scan_data.reserve(lower_scan_data.size() +
+                                static_cast<size_t>(lower_scan_width) *
+                                    lower_scan_height * 3u);
+        for (unsigned y = 0u; y < lower_scan_height; ++y) {
+            size_t row_start =
+                (static_cast<size_t>(y + 2u) * scaled.width + 2u) * 3u;
+            lower_scan_data.append(scaled.pixels, row_start,
+                                   static_cast<size_t>(lower_scan_width) * 3u);
+        }
+        fs::path lower_scan = work / "affine_top_edge.ppm";
+        write_file(lower_scan, lower_scan_data);
+        makocode::ByteBuffer lower_input, lower_frame_bits, lower_erasures;
+        require(read_entire_file(lower_scan.c_str(), lower_input),
+                id + ": could not read top-edge clamp scan");
+        u64 lower_frame_bit_count = 0u;
+        PpmParserState lower_state;
+        makocode_test_area_y0_clamp_capture_enabled = true;
+        makocode_test_area_y0_clamp_target_row = 0u;
+        makocode_test_area_y0_clamp_hits = 0u;
+        makocode_test_area_y0_clamp_col = 0u;
+        makocode_test_area_y0_clamp_row = 0u;
+        makocode_test_area_y0_clamp_raw_y0 = 0;
+        makocode_test_area_y0_clamp_clamped_y0 = 0;
+        makocode_test_area_y0_clamp_height = 0;
+        makocode_test_area_y0_clamp_center_y = 0.0;
+        makocode_test_area_y0_clamp_half_height = 0.0;
+        makocode_test_area_y0_clamp_sample_count = 0u;
+        makocode_test_affine_lower_clamp_hits = 0u;
+        makocode_test_affine_lower_clamp_col = 0u;
+        makocode_test_affine_lower_clamp_row = 0u;
+        makocode_test_affine_lower_clamp_raw_x = 0.0;
+        makocode_test_affine_lower_clamp_raw_y = 0.0;
+        makocode_test_affine_lower_clamp_sample_x = 0.0;
+        makocode_test_affine_lower_clamp_sample_y = 0.0;
+        makocode_test_affine_lower_clamp_pixel_index = 0u;
+        makocode_test_affine_lower_clamp_pixel_value = 0u;
+        const bool lower_extracted = ppm_extract_frame_bits(
+            lower_input, mapping, lower_frame_bits, lower_frame_bit_count,
+            lower_state, true, nullptr, 1u, &lower_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false);
+        const unsigned int area_y0_clamp_hits =
+            makocode_test_area_y0_clamp_hits;
+        const unsigned int area_y0_clamp_col =
+            makocode_test_area_y0_clamp_col;
+        const unsigned int area_y0_clamp_row =
+            makocode_test_area_y0_clamp_row;
+        const int area_y0_clamp_raw_y0 =
+            makocode_test_area_y0_clamp_raw_y0;
+        const int area_y0_clamp_clamped_y0 =
+            makocode_test_area_y0_clamp_clamped_y0;
+        const int area_y0_clamp_height =
+            makocode_test_area_y0_clamp_height;
+        const double area_y0_clamp_center_y =
+            makocode_test_area_y0_clamp_center_y;
+        const double area_y0_clamp_half_height =
+            makocode_test_area_y0_clamp_half_height;
+        const u64 area_y0_clamp_sample_count =
+            makocode_test_area_y0_clamp_sample_count;
+        makocode_test_area_y0_clamp_capture_enabled = false;
+        makocode_test_area_y0_clamp_target_row = 0xFFFFFFFFu;
+        makocode_test_area_y0_clamp_hits = 0u;
+        const unsigned int lower_hits = makocode_test_affine_lower_clamp_hits;
+        const unsigned int lower_col = makocode_test_affine_lower_clamp_col;
+        const unsigned int lower_row = makocode_test_affine_lower_clamp_row;
+        const double lower_raw_x = makocode_test_affine_lower_clamp_raw_x;
+        const double lower_raw_y = makocode_test_affine_lower_clamp_raw_y;
+        const double lower_sample_x = makocode_test_affine_lower_clamp_sample_x;
+        const double lower_sample_y = makocode_test_affine_lower_clamp_sample_y;
+        const usize lower_pixel_index = makocode_test_affine_lower_clamp_pixel_index;
+        const u8 lower_pixel_value = makocode_test_affine_lower_clamp_pixel_value;
+        makocode_test_affine_lower_clamp_hits = 0u;
+        require(lower_extracted && lower_state.has_encoded_tile &&
+                    lower_state.has_affine_transform && lower_frame_bit_count > 0u,
+                id + ": top-edge affine extraction did not produce a frame");
+        require(area_y0_clamp_hits == 1u && area_y0_clamp_row == 0u &&
+                    area_y0_clamp_sample_count > 0u &&
+                    area_y0_clamp_raw_y0 < 0 &&
+                    area_y0_clamp_clamped_y0 == 0 &&
+                    std::ceil(area_y0_clamp_center_y -
+                              area_y0_clamp_half_height) ==
+                        (double)area_y0_clamp_raw_y0,
+                id + ": area sampler did not clamp a positive top-row sample; logical=" +
+                    std::to_string(area_y0_clamp_col) + "," +
+                    std::to_string(area_y0_clamp_row) + " raw_y0=" +
+                    std::to_string(area_y0_clamp_raw_y0) + " height=" +
+                    std::to_string(area_y0_clamp_height) + " center_y=" +
+                    std::to_string(area_y0_clamp_center_y) + " half_height=" +
+                    std::to_string(area_y0_clamp_half_height) + " sample_count=" +
+                    std::to_string(area_y0_clamp_sample_count) + " clamped_y0=" +
+                    std::to_string(area_y0_clamp_clamped_y0));
+        const unsigned lower_x0 = (unsigned)floor(lower_sample_x);
+        const usize expected_lower_index = (usize)lower_x0;
+        const u8 expected_lower_value =
+            (u8)scaled.pixels[(static_cast<size_t>(2u) * scaled.width +
+                               2u + lower_x0) * 3u];
+        const double lower_expected_x = (double)lower_clamp_col * 1.5;
+        require(lower_hits > 0u && lower_col == lower_clamp_col && lower_row == 0u &&
+                    lower_raw_x >= lower_expected_x - 2.0 &&
+                    lower_raw_x < lower_expected_x - 1.0 &&
+                    lower_raw_y < -0.5 && lower_raw_y > -0.7 &&
+                    lower_sample_x >= lower_expected_x - 2.0 &&
+                    lower_sample_x < lower_expected_x - 1.0 &&
+                    lower_raw_x < (double)lower_scan_width &&
+                    lower_sample_y == 0.0 &&
+                    lower_pixel_index == expected_lower_index &&
+                    lower_pixel_value == expected_lower_value,
+                id + ": topmost logical sample did not select the expected clamped row-zero pixel; raw=" +
+                    std::to_string(lower_raw_x) + "," + std::to_string(lower_raw_y) +
+                    " sample=" + std::to_string(lower_sample_x) + "," +
+                    std::to_string(lower_sample_y) + " logical=" +
+                    std::to_string(lower_col) + "," + std::to_string(lower_row) +
+                    " index=" +
+                    std::to_string(lower_pixel_index) + " value=" +
+                    std::to_string(lower_pixel_value) + " expected=" +
+                    std::to_string(expected_lower_value));
+
+        const unsigned upper_y_scan_width = scaled.width - 2u;
+        const unsigned upper_y_scan_height = scaled.height - 3u;
+        std::string upper_y_scan_data = "P6\n" + std::to_string(upper_y_scan_width) +
+                                        " " + std::to_string(upper_y_scan_height) + "\n255\n";
+        upper_y_scan_data.reserve(upper_y_scan_data.size() +
+                                  static_cast<size_t>(upper_y_scan_width) *
+                                      upper_y_scan_height * 3u);
+        for (unsigned y = 0u; y < upper_y_scan_height; ++y) {
+            size_t row_start =
+                (static_cast<size_t>(y) * scaled.width + 2u) * 3u;
+            upper_y_scan_data.append(scaled.pixels, row_start,
+                                     static_cast<size_t>(upper_y_scan_width) * 3u);
+        }
+        fs::path upper_y_scan = work / "affine_bottom_edge.ppm";
+        write_file(upper_y_scan, upper_y_scan_data);
+        makocode::ByteBuffer upper_y_input, upper_y_frame_bits, upper_y_erasures;
+        require(read_entire_file(upper_y_scan.c_str(), upper_y_input),
+                id + ": could not read bottom-edge clamp scan");
+        u64 upper_y_frame_bit_count = 0u;
+        PpmParserState upper_y_state;
+        makocode_test_area_y1_clamp_capture_enabled = true;
+        makocode_test_area_y1_clamp_target_row = last_page_coordinate;
+        makocode_test_area_y1_clamp_hits = 0u;
+        makocode_test_area_y1_clamp_col = 0u;
+        makocode_test_area_y1_clamp_row = 0u;
+        makocode_test_area_y1_clamp_raw_y1 = 0;
+        makocode_test_area_y1_clamp_clamped_y1 = 0;
+        makocode_test_area_y1_clamp_height = 0;
+        makocode_test_area_y1_clamp_center_y = 0.0;
+        makocode_test_area_y1_clamp_half_height = 0.0;
+        makocode_test_area_y1_clamp_sample_count = 0u;
+        makocode_test_center_y_upper_clamp_hits = 0u;
+        makocode_test_center_y_upper_clamp_col = 0u;
+        makocode_test_center_y_upper_clamp_row = 0u;
+        makocode_test_center_y_upper_clamp_center_y = 0.0;
+        makocode_test_center_y_upper_clamp_rounded_y = 0u;
+        makocode_test_center_y_upper_clamp_pixel_x = 0u;
+        makocode_test_center_y_upper_clamp_pixel_y = 0u;
+        makocode_test_center_y_upper_clamp_pixel_index = 0u;
+        makocode_test_center_y_upper_clamp_pixel_value = 0u;
+        const bool upper_y_extracted = ppm_extract_frame_bits(
+            upper_y_input, mapping, upper_y_frame_bits, upper_y_frame_bit_count,
+            upper_y_state, true, nullptr, 1u, &upper_y_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false);
+        const unsigned int area_y1_clamp_hits =
+            makocode_test_area_y1_clamp_hits;
+        const unsigned int area_y1_clamp_col =
+            makocode_test_area_y1_clamp_col;
+        const unsigned int area_y1_clamp_row =
+            makocode_test_area_y1_clamp_row;
+        const int area_y1_clamp_raw_y1 =
+            makocode_test_area_y1_clamp_raw_y1;
+        const int area_y1_clamp_clamped_y1 =
+            makocode_test_area_y1_clamp_clamped_y1;
+        const int area_y1_clamp_height =
+            makocode_test_area_y1_clamp_height;
+        const double area_y1_clamp_center_y =
+            makocode_test_area_y1_clamp_center_y;
+        const double area_y1_clamp_half_height =
+            makocode_test_area_y1_clamp_half_height;
+        const u64 area_y1_clamp_sample_count =
+            makocode_test_area_y1_clamp_sample_count;
+        makocode_test_area_y1_clamp_capture_enabled = false;
+        makocode_test_area_y1_clamp_target_row = 0xFFFFFFFFu;
+        makocode_test_area_y1_clamp_hits = 0u;
+        const unsigned int upper_y_hits =
+            makocode_test_center_y_upper_clamp_hits;
+        const unsigned int upper_y_col =
+            makocode_test_center_y_upper_clamp_col;
+        const unsigned int upper_y_row =
+            makocode_test_center_y_upper_clamp_row;
+        const double upper_y_center_y =
+            makocode_test_center_y_upper_clamp_center_y;
+        const u32 upper_y_rounded_y =
+            makocode_test_center_y_upper_clamp_rounded_y;
+        const u32 upper_y_pixel_x =
+            makocode_test_center_y_upper_clamp_pixel_x;
+        const u32 upper_y_pixel_y =
+            makocode_test_center_y_upper_clamp_pixel_y;
+        const usize upper_y_pixel_index =
+            makocode_test_center_y_upper_clamp_pixel_index;
+        const u8 upper_y_pixel_value =
+            makocode_test_center_y_upper_clamp_pixel_value;
+        makocode_test_center_y_upper_clamp_hits = 0u;
+        require(upper_y_extracted && upper_y_state.has_encoded_tile &&
+                    upper_y_state.has_affine_transform &&
+                    upper_y_frame_bit_count > 0u,
+                id + ": bottom-edge affine extraction did not produce a frame");
+        require(area_y1_clamp_hits == 1u &&
+                    area_y1_clamp_row == last_page_coordinate &&
+                    area_y1_clamp_sample_count > 0u &&
+                    area_y1_clamp_raw_y1 > area_y1_clamp_height &&
+                    area_y1_clamp_clamped_y1 == area_y1_clamp_height &&
+                    std::ceil(area_y1_clamp_center_y +
+                              area_y1_clamp_half_height) ==
+                        (double)area_y1_clamp_raw_y1,
+                id + ": area sampler did not clamp a positive last-row sample; logical=" +
+                    std::to_string(area_y1_clamp_col) + "," +
+                    std::to_string(area_y1_clamp_row) + " raw_y1=" +
+                    std::to_string(area_y1_clamp_raw_y1) + " height=" +
+                    std::to_string(area_y1_clamp_height) + " center_y=" +
+                    std::to_string(area_y1_clamp_center_y) + " half_height=" +
+                    std::to_string(area_y1_clamp_half_height) + " sample_count=" +
+                    std::to_string(area_y1_clamp_sample_count) + " clamped_y1=" +
+                    std::to_string(area_y1_clamp_clamped_y1));
+        const usize expected_upper_y_index =
+            (usize)(upper_y_scan_height - 1u) * (usize)upper_y_scan_width +
+            (usize)upper_y_pixel_x;
+        const u8 expected_upper_y_value =
+            (u8)scaled.pixels[(static_cast<size_t>(upper_y_scan_height - 1u) *
+                               scaled.width + 2u + upper_y_pixel_x) * 3u];
+        require(upper_y_hits > 0u && upper_y_row == last_page_coordinate &&
+                    upper_y_center_y >= (double)upper_y_scan_height - 0.5 &&
+                    upper_y_center_y < (double)upper_y_scan_height &&
+                    upper_y_rounded_y == upper_y_scan_height &&
+                    upper_y_pixel_y == upper_y_scan_height - 1u &&
+                    upper_y_pixel_x < upper_y_scan_width &&
+                    upper_y_pixel_index == expected_upper_y_index &&
+                    upper_y_pixel_value == expected_upper_y_value,
+                id + ": bottom-edge center sample did not clamp to the final row; logical=" +
+                    std::to_string(upper_y_col) + "," + std::to_string(upper_y_row) +
+                    " center_y=" + std::to_string(upper_y_center_y) +
+                    " rounded_y=" + std::to_string(upper_y_rounded_y) +
+                    " clamped_y=" + std::to_string(upper_y_pixel_y) +
+                    " x=" + std::to_string(upper_y_pixel_x) +
+                    " index=" + std::to_string(upper_y_pixel_index) +
+                    " value=" + std::to_string(upper_y_pixel_value) +
+                    " expected=" + std::to_string(expected_upper_y_value));
+
+        const unsigned center_scan_width = scaled.width;
+        const unsigned center_scan_height = scaled.height + 2u;
+        const double center_pitch = 1.5;
+        const double center_offset_x = 0.75;
+        const double center_offset_y = 2.0;
+        fs::path center_scan = work / "affine_center_right_edge.ppm";
+        make_affine_scan(page_paths[0], center_scan, center_scan_width,
+                         center_scan_height, center_pitch, center_offset_x,
+                         center_offset_y, 0u, 255u);
+        PpmImage center_scan_image = read_ppm(center_scan);
+        makocode::ByteBuffer center_input, center_frame_bits, center_erasures;
+        require(read_entire_file(center_scan.c_str(), center_input),
+                id + ": could not read center-pixel clamp scan");
+        u64 center_frame_bit_count = 0u;
+        PpmParserState center_state;
+        makocode_test_center_x_upper_clamp_hits = 0u;
+        makocode_test_center_x_upper_clamp_target_col = last_page_coordinate;
+        makocode_test_center_x_upper_clamp_hit_row = 0xFFFFFFFFu;
+        makocode_test_center_x_upper_clamp_center_x = 0.0;
+        makocode_test_center_x_upper_clamp_rounded_x = 0u;
+        makocode_test_center_x_upper_clamp_sample_count = 0u;
+        makocode_test_center_x_upper_clamp_pixel_x = 0u;
+        makocode_test_center_x_upper_clamp_pixel_y = 0u;
+        makocode_test_center_x_upper_clamp_pixel_index = 0u;
+        makocode_test_center_x_upper_clamp_pixel_value = 0u;
+        const bool center_extracted = ppm_extract_frame_bits(
+            center_input, mapping, center_frame_bits, center_frame_bit_count,
+            center_state, true, nullptr, 1u, &center_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false);
+        const unsigned int center_hits =
+            makocode_test_center_x_upper_clamp_hits;
+        const unsigned int center_col =
+            makocode_test_center_x_upper_clamp_target_col;
+        const unsigned int center_hit_row =
+            makocode_test_center_x_upper_clamp_hit_row;
+        const double center_hit_x =
+            makocode_test_center_x_upper_clamp_center_x;
+        const u32 center_hit_rounded_x =
+            makocode_test_center_x_upper_clamp_rounded_x;
+        const u64 center_hit_sample_count =
+            makocode_test_center_x_upper_clamp_sample_count;
+        const u32 center_pixel_x =
+            makocode_test_center_x_upper_clamp_pixel_x;
+        const u32 center_pixel_y =
+            makocode_test_center_x_upper_clamp_pixel_y;
+        const usize center_pixel_index =
+            makocode_test_center_x_upper_clamp_pixel_index;
+        const u8 center_pixel_value =
+            makocode_test_center_x_upper_clamp_pixel_value;
+        makocode_test_center_x_upper_clamp_hits = 0u;
+        makocode_test_center_x_upper_clamp_target_col = 0xFFFFFFFFu;
+        makocode_test_center_x_upper_clamp_hit_row = 0xFFFFFFFFu;
+        require(center_extracted && center_state.has_encoded_tile &&
+                    center_state.has_affine_transform &&
+                    center_frame_bit_count > 0u,
+                id + ": center-pixel affine extraction did not produce a frame");
+        const usize expected_center_index =
+            (usize)center_pixel_y * (usize)center_scan_image.width +
+            (usize)(center_scan_image.width - 1u);
+        const usize center_alias_index = expected_center_index + 1u;
+        const u8 expected_center_value = (u8)center_scan_image.pixels[
+            expected_center_index * 3u];
+        const u8 center_alias_value = (u8)center_scan_image.pixels[
+            center_alias_index * 3u];
+        require(center_hits > 0u && center_col == last_page_coordinate &&
+                    center_hit_row != 0xFFFFFFFFu && center_hit_row > 0u &&
+                    center_hit_x >= (double)center_scan_image.width - 0.5 &&
+                    center_hit_x < (double)center_scan_image.width &&
+                    center_hit_rounded_x == center_scan_image.width &&
+                    center_hit_sample_count > 0u &&
+                    center_pixel_x == center_scan_image.width - 1u &&
+                    center_pixel_y < center_scan_image.height &&
+                    center_pixel_index == expected_center_index &&
+                    center_pixel_value == expected_center_value &&
+                    center_pixel_value != center_alias_value,
+                id + ": center sample did not select the distinct clamped right-edge pixel; hit_row=" +
+                    std::to_string(center_hit_row) + " hits=" +
+                    std::to_string(center_hits) + " hit_x=" +
+                    std::to_string(center_hit_x) + " hit_sample_count=" +
+                    std::to_string(center_hit_sample_count) + " clamped_x=" +
+                    std::to_string(center_pixel_x) + " y=" +
+                    std::to_string(center_pixel_y) + " index=" +
+                    std::to_string(center_pixel_index) + " value=" +
+                    std::to_string(center_pixel_value) + " expected=" +
+                    std::to_string(expected_center_value) + " alias=" +
+                    std::to_string(center_alias_value));
+
+        makocode::ByteBuffer center_y_lower_frame_bits, center_y_lower_erasures;
+        u64 center_y_lower_frame_bit_count = 0u;
+        PpmParserState center_y_lower_state;
+        const unsigned center_y_lower_target_row =
+            center_hit_row + 2u < page_side ? center_hit_row + 2u
+                                            : center_hit_row - 2u;
+        makocode_test_center_y_lower_clamp_hits = 0u;
+        makocode_test_center_y_lower_clamp_target_col = center_col;
+        makocode_test_center_y_lower_clamp_target_row = center_y_lower_target_row;
+        makocode_test_center_y_lower_clamp_force_enabled = true;
+        makocode_test_center_y_lower_clamp_forced_y = -0.6;
+        makocode_test_center_y_lower_clamp_center_x = 0.0;
+        makocode_test_center_y_lower_clamp_original_y = 0.0;
+        makocode_test_center_y_lower_clamp_raw_y = 0.0;
+        makocode_test_center_y_lower_clamp_clamped_y = 0.0;
+        makocode_test_center_y_lower_clamp_sample_count = 0u;
+        makocode_test_center_y_lower_clamp_pixel_x = 0u;
+        makocode_test_center_y_lower_clamp_pixel_y = 0u;
+        makocode_test_center_y_lower_clamp_pixel_index = 0u;
+        makocode_test_center_y_lower_clamp_pixel_value = 0u;
+        makocode_test_center_x_lower_clamp_hits = 0u;
+        makocode_test_center_x_lower_clamp_target_col = center_col;
+        makocode_test_center_x_lower_clamp_target_row = center_hit_row;
+        makocode_test_center_x_lower_clamp_force_enabled = true;
+        makocode_test_center_x_lower_clamp_forced_x = -0.6;
+        makocode_test_center_x_lower_clamp_original_x = 0.0;
+        makocode_test_center_x_lower_clamp_raw_x = 0.0;
+        makocode_test_center_x_lower_clamp_clamped_x = 0.0;
+        makocode_test_center_x_lower_clamp_sample_count = 0u;
+        makocode_test_center_x_lower_clamp_pixel_x = 0u;
+        makocode_test_center_x_lower_clamp_pixel_y = 0u;
+        makocode_test_center_x_lower_clamp_pixel_index = 0u;
+        makocode_test_center_x_lower_clamp_pixel_value = 0u;
+        const bool center_y_lower_extracted = ppm_extract_frame_bits(
+            center_input, mapping, center_y_lower_frame_bits,
+            center_y_lower_frame_bit_count, center_y_lower_state, true,
+            nullptr, 1u, &center_y_lower_erasures, nullptr, nullptr, nullptr,
+            nullptr, nullptr, false);
+        makocode_test_center_y_lower_clamp_force_enabled = false;
+        makocode_test_center_x_lower_clamp_force_enabled = false;
+        const unsigned int center_y_lower_hits =
+            makocode_test_center_y_lower_clamp_hits;
+        const unsigned int center_y_lower_col =
+            makocode_test_center_y_lower_clamp_target_col;
+        const unsigned int center_y_lower_row =
+            makocode_test_center_y_lower_clamp_target_row;
+        const double center_y_lower_x =
+            makocode_test_center_y_lower_clamp_center_x;
+        const double center_y_lower_original_y =
+            makocode_test_center_y_lower_clamp_original_y;
+        const double center_y_lower_raw_y =
+            makocode_test_center_y_lower_clamp_raw_y;
+        const double center_y_lower_clamped_y =
+            makocode_test_center_y_lower_clamp_clamped_y;
+        const u64 center_y_lower_sample_count =
+            makocode_test_center_y_lower_clamp_sample_count;
+        const u32 center_y_lower_pixel_x =
+            makocode_test_center_y_lower_clamp_pixel_x;
+        const u32 center_y_lower_pixel_y =
+            makocode_test_center_y_lower_clamp_pixel_y;
+        const usize center_y_lower_pixel_index =
+            makocode_test_center_y_lower_clamp_pixel_index;
+        const u8 center_y_lower_pixel_value =
+            makocode_test_center_y_lower_clamp_pixel_value;
+        makocode_test_center_y_lower_clamp_hits = 0u;
+        makocode_test_center_y_lower_clamp_target_col = 0xFFFFFFFFu;
+        makocode_test_center_y_lower_clamp_target_row = 0xFFFFFFFFu;
+        const unsigned int center_x_lower_hits =
+            makocode_test_center_x_lower_clamp_hits;
+        const unsigned int center_x_lower_col =
+            makocode_test_center_x_lower_clamp_target_col;
+        const unsigned int center_x_lower_row =
+            makocode_test_center_x_lower_clamp_target_row;
+        const double center_x_lower_original_x =
+            makocode_test_center_x_lower_clamp_original_x;
+        const double center_x_lower_raw_x =
+            makocode_test_center_x_lower_clamp_raw_x;
+        const double center_x_lower_clamped_x =
+            makocode_test_center_x_lower_clamp_clamped_x;
+        const u64 center_x_lower_sample_count =
+            makocode_test_center_x_lower_clamp_sample_count;
+        const u32 center_x_lower_pixel_x =
+            makocode_test_center_x_lower_clamp_pixel_x;
+        const u32 center_x_lower_pixel_y =
+            makocode_test_center_x_lower_clamp_pixel_y;
+        const usize center_x_lower_pixel_index =
+            makocode_test_center_x_lower_clamp_pixel_index;
+        const u8 center_x_lower_pixel_value =
+            makocode_test_center_x_lower_clamp_pixel_value;
+        makocode_test_center_x_lower_clamp_hits = 0u;
+        makocode_test_center_x_lower_clamp_target_col = 0xFFFFFFFFu;
+        makocode_test_center_x_lower_clamp_target_row = 0xFFFFFFFFu;
+        require(center_y_lower_extracted &&
+                    center_y_lower_state.has_encoded_tile &&
+                    center_y_lower_state.has_affine_transform &&
+                    center_y_lower_frame_bit_count > 0u,
+                id + ": center-y lower-clamp extraction did not produce a frame");
+        const usize expected_center_y_lower_index =
+            (usize)center_y_lower_pixel_x;
+        const u8 expected_center_y_lower_value =
+            (u8)center_scan_image.pixels[
+                expected_center_y_lower_index * 3u];
+        require(center_y_lower_hits > 0u &&
+                    center_y_lower_col == center_col &&
+                    center_y_lower_row == center_y_lower_target_row &&
+                    center_y_lower_original_y > 0.0 &&
+                    center_y_lower_original_y < (double)center_scan_image.height &&
+                    center_y_lower_x > 0.0 &&
+                    center_y_lower_x < (double)center_scan_image.width &&
+                    center_y_lower_raw_y < -0.5 &&
+                    center_y_lower_raw_y > -0.8 &&
+                    center_y_lower_sample_count > 0u &&
+                    center_y_lower_sample_count == center_hit_sample_count &&
+                    center_y_lower_clamped_y == 0.0 &&
+                    center_y_lower_pixel_y == 0u &&
+                    center_y_lower_pixel_x < center_scan_image.width &&
+                    center_y_lower_pixel_index == expected_center_y_lower_index &&
+                    center_y_lower_pixel_value == expected_center_y_lower_value,
+                id + ": negative center-y sample did not clamp to row zero; hits=" +
+                    std::to_string(center_y_lower_hits) + " logical=" +
+                    std::to_string(center_y_lower_col) + "," +
+                    std::to_string(center_y_lower_row) + " center=" +
+                    std::to_string(center_y_lower_x) + "," +
+                    std::to_string(center_y_lower_raw_y) + " clamped_y=" +
+                    std::to_string(center_y_lower_clamped_y) + " samples=" +
+                    std::to_string(center_y_lower_sample_count) + " pixel=" +
+                    std::to_string(center_y_lower_pixel_x) + "," +
+                    std::to_string(center_y_lower_pixel_y) + " index=" +
+                    std::to_string(center_y_lower_pixel_index) + " value=" +
+                    std::to_string(center_y_lower_pixel_value) + " expected=" +
+                    std::to_string(expected_center_y_lower_value));
+
+        const bool center_x_lower_extracted = center_y_lower_extracted;
+        const PpmParserState& center_x_lower_state = center_y_lower_state;
+        const u64 center_x_lower_frame_bit_count =
+            center_y_lower_frame_bit_count;
+        require(center_x_lower_extracted &&
+                    center_x_lower_state.has_encoded_tile &&
+                    center_x_lower_state.has_affine_transform &&
+                    center_x_lower_frame_bit_count > 0u,
+                id + ": center-x lower-clamp extraction did not produce a frame");
+        const usize expected_center_x_lower_index =
+            (usize)center_x_lower_pixel_y *
+                (usize)center_scan_image.width;
+        const u8 expected_center_x_lower_value =
+            (u8)center_scan_image.pixels[
+                expected_center_x_lower_index * 3u];
+        require(center_x_lower_hits > 0u &&
+                    center_x_lower_col == center_col &&
+                    center_x_lower_row == center_hit_row &&
+                    center_x_lower_original_x == center_hit_x &&
+                    center_x_lower_sample_count == center_hit_sample_count &&
+                    center_x_lower_sample_count > 0u &&
+                    center_x_lower_raw_x == -0.6 &&
+                    center_x_lower_clamped_x == 0.0 &&
+                    center_x_lower_pixel_x == 0u &&
+                    center_x_lower_pixel_y == center_pixel_y &&
+                    center_x_lower_pixel_index == expected_center_x_lower_index &&
+                    center_x_lower_pixel_value == expected_center_x_lower_value,
+                id + ": negative center-x sample did not clamp to column zero; hits=" +
+                    std::to_string(center_x_lower_hits) + " logical=" +
+                    std::to_string(center_x_lower_col) + "," +
+                    std::to_string(center_x_lower_row) + " original_x=" +
+                    std::to_string(center_x_lower_original_x) + " raw_x=" +
+                    std::to_string(center_x_lower_raw_x) + " clamped_x=" +
+                    std::to_string(center_x_lower_clamped_x) + " samples=" +
+                    std::to_string(center_x_lower_sample_count) + " pixel=" +
+                    std::to_string(center_x_lower_pixel_x) + "," +
+                    std::to_string(center_x_lower_pixel_y) + " index=" +
+                    std::to_string(center_x_lower_pixel_index) + " value=" +
+                    std::to_string(center_x_lower_pixel_value) + " expected=" +
+                    std::to_string(expected_center_x_lower_value));
 
     }});
     cases.push_back({"0301_affine_confidence_skips_off_page_samples","Affine confidence sampling skips modules before the page origin",[](const fs::path&){
@@ -11028,6 +11778,41 @@ static std::vector<TestCase> build_cases() {
                 id + ": fault injection missed the fiducial mask allocation");
         require(!allocation_failure_extracted,
                 id + ": continued extraction after fiducial mask allocation failed");
+        require(fiducial_mask_allocation + 2u < platform_allocation_sizes.size() &&
+                    platform_allocation_sizes[fiducial_mask_allocation + 1u] ==
+                        fiducial_mask_allocation_size &&
+                    platform_allocation_sizes[fiducial_mask_allocation + 2u] ==
+                        fiducial_mask_allocation_size,
+                id + ": did not observe the payload and fiducial-only mask allocations");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = (unsigned long)fiducial_mask_allocation + 2ul;
+        bool payload_rank_allocation_failure_extracted = ppm_extract_frame_bits(
+            input, mapping, frame, frame_bits, state, false, nullptr, 1u,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+            nullptr, &values, nullptr, 0u, 0u, 0u, true, false, false, false,
+            nullptr);
+        unsigned long failed_payload_rank_allocation_size = minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(failed_payload_rank_allocation_size == fiducial_mask_allocation_size,
+                id + ": fault injection missed the payload reservation allocation");
+        require(!payload_rank_allocation_failure_extracted,
+                id + ": continued extraction after payload reservation allocation failed");
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = (unsigned long)fiducial_mask_allocation + 3ul;
+        bool fiducial_only_allocation_failure_extracted = ppm_extract_frame_bits(
+            input, mapping, frame, frame_bits, state, false, nullptr, 1u,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false,
+            nullptr, &values, nullptr, 0u, 0u, 0u, true, false, false, false,
+            nullptr);
+        unsigned long failed_fiducial_only_allocation_size =
+            minify_allocation_failure_size;
+        minify_allocation_failure_at = 0ul;
+        require(failed_fiducial_only_allocation_size == fiducial_mask_allocation_size,
+                id + ": fault injection missed the fiducial-only mask allocation");
+        require(!fiducial_only_allocation_failure_extracted,
+                id + ": continued extraction after fiducial-only mask allocation failed");
     }});
     cases.push_back({"0310_ppm_extract_rank_map_allocation_failure","Frame extraction rejects a payload rank-map allocation failure",[](const fs::path&){
         const std::string id = "0310_ppm_extract_rank_map_allocation_failure";
@@ -15057,6 +15842,10 @@ static std::vector<TestCase> build_cases() {
         minify_allocation_failure_size = 0ul;
         minify_allocation_failure_at = 0ul;
         platform_allocation_sizes.clear();
+        makocode_test_page_salt_code_symbols_allocation_ordinal = 0ul;
+        makocode_test_page_salt_erasures_allocation_ordinal = 0ul;
+        makocode_test_page_salt_code_symbols_ensure_failures = 0u;
+        makocode_test_page_salt_erasures_ensure_failures = 0u;
         record_platform_allocation_sizes = true;
         bool baseline_extracted = ppm_extract_frame_bits(
             input, mapping, baseline_frame, baseline_frame_bits, baseline_state,
@@ -15073,6 +15862,103 @@ static std::vector<TestCase> build_cases() {
                     platform_allocation_sizes[38u] == 1048576u &&
                     platform_allocation_sizes[46u] == 1048576u,
                 id + ": wrong-password control did not extract the metadata page");
+
+        const unsigned long code_symbols_allocation_at =
+            makocode_test_page_salt_code_symbols_allocation_ordinal;
+        const unsigned long salt_erasures_allocation_at =
+            makocode_test_page_salt_erasures_allocation_ordinal;
+        require(code_symbols_allocation_at > 0ul &&
+                    salt_erasures_allocation_at > code_symbols_allocation_at &&
+                    salt_erasures_allocation_at <= platform_allocation_sizes.size() &&
+                    platform_allocation_sizes[code_symbols_allocation_at - 1ul] == 256u &&
+                    platform_allocation_sizes[salt_erasures_allocation_at - 1ul] == 64u,
+                id + ": local salt-prefix allocation trace did not identify 256/64-byte buffers");
+
+        makocode::ByteBuffer code_symbols_failed_frame, code_symbols_failed_erasures;
+        u64 code_symbols_failed_frame_bits = 0u, code_symbols_failed_capacity = 0u;
+        PpmParserState code_symbols_failed_state;
+        bool code_symbols_failed_retry = false;
+        makocode::PaletteSymbolPageSalt code_symbols_failed_salt;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = code_symbols_allocation_at;
+        makocode_test_page_salt_code_symbols_ensure_failures = 0u;
+        makocode_test_page_salt_erasures_ensure_failures = 0u;
+        g_fiducial_defaults.spacing_pixels = 24u;
+        bool code_symbols_failed_extracted = ppm_extract_frame_bits(
+            input, mapping, code_symbols_failed_frame, code_symbols_failed_frame_bits,
+            code_symbols_failed_state, false, &code_symbols_failed_retry, 1u,
+            &code_symbols_failed_erasures, nullptr, nullptr, nullptr, nullptr, nullptr,
+            false, &code_symbols_failed_capacity, nullptr, nullptr, 0u, 0u, 0u,
+            true, true, false, false, &code_symbols_failed_salt);
+        unsigned long code_symbols_failure_allocation_count = minify_allocation_count;
+        unsigned long code_symbols_failure_allocation_size = minify_allocation_failure_size;
+        unsigned int code_symbols_failure_returns =
+            makocode_test_page_salt_code_symbols_ensure_failures;
+        unsigned int code_symbols_erasures_failure_returns =
+            makocode_test_page_salt_erasures_ensure_failures;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_count = 0ul;
+        makocode_test_page_salt_code_symbols_ensure_failures = 0u;
+        makocode_test_page_salt_erasures_ensure_failures = 0u;
+        g_fiducial_defaults.spacing_pixels = previous_spacing;
+        require(code_symbols_failure_allocation_count >= code_symbols_allocation_at &&
+                    code_symbols_failure_allocation_size == 256ul &&
+                    code_symbols_failure_returns == 1u &&
+                    code_symbols_erasures_failure_returns == 0u &&
+                    code_symbols_failed_extracted == baseline_extracted &&
+                    code_symbols_failed_frame_bits == baseline_frame_bits &&
+                    code_symbols_failed_frame.size == baseline_frame.size &&
+                    (!baseline_frame.size ||
+                     memcmp(code_symbols_failed_frame.data, baseline_frame.data,
+                            baseline_frame.size) == 0) &&
+                    !code_symbols_failed_salt.available,
+                id + ": code-symbol allocation failure changed safe locator fallback");
+
+        makocode::ByteBuffer salt_erasures_failed_frame, salt_erasures_failed_erasures;
+        u64 salt_erasures_failed_frame_bits = 0u, salt_erasures_failed_capacity = 0u;
+        PpmParserState salt_erasures_failed_state;
+        bool salt_erasures_failed_retry = false;
+        makocode::PaletteSymbolPageSalt salt_erasures_failed_salt;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_failure_at = salt_erasures_allocation_at;
+        makocode_test_page_salt_code_symbols_ensure_failures = 0u;
+        makocode_test_page_salt_erasures_ensure_failures = 0u;
+        g_fiducial_defaults.spacing_pixels = 24u;
+        bool salt_erasures_failed_extracted = ppm_extract_frame_bits(
+            input, mapping, salt_erasures_failed_frame, salt_erasures_failed_frame_bits,
+            salt_erasures_failed_state, false, &salt_erasures_failed_retry, 1u,
+            &salt_erasures_failed_erasures, nullptr, nullptr, nullptr, nullptr, nullptr,
+            false, &salt_erasures_failed_capacity, nullptr, nullptr, 0u, 0u, 0u,
+            true, true, false, false, &salt_erasures_failed_salt);
+        unsigned long salt_erasures_failure_allocation_count = minify_allocation_count;
+        unsigned long salt_erasures_failure_allocation_size = minify_allocation_failure_size;
+        unsigned int salt_erasures_code_failure_returns =
+            makocode_test_page_salt_code_symbols_ensure_failures;
+        unsigned int salt_erasures_failure_returns =
+            makocode_test_page_salt_erasures_ensure_failures;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_count = 0ul;
+        makocode_test_page_salt_code_symbols_ensure_failures = 0u;
+        makocode_test_page_salt_erasures_ensure_failures = 0u;
+        g_fiducial_defaults.spacing_pixels = previous_spacing;
+        require(salt_erasures_failure_allocation_count >= salt_erasures_allocation_at &&
+                    salt_erasures_failure_allocation_size == 64ul &&
+                    salt_erasures_code_failure_returns == 0u &&
+                    salt_erasures_failure_returns == 1u &&
+                    salt_erasures_failed_extracted == baseline_extracted &&
+                    salt_erasures_failed_frame_bits == baseline_frame_bits &&
+                    salt_erasures_failed_frame.size == baseline_frame.size &&
+                    (!baseline_frame.size ||
+                     memcmp(salt_erasures_failed_frame.data, baseline_frame.data,
+                            baseline_frame.size) == 0) &&
+                    !salt_erasures_failed_salt.available,
+                id + ": salt-erasure allocation failure changed safe locator fallback");
+        makocode_test_page_salt_code_symbols_allocation_ordinal = 0ul;
+        makocode_test_page_salt_erasures_allocation_ordinal = 0ul;
 
         makocode::ByteBuffer locator_failed_frame, locator_failed_erasures;
         u64 locator_failed_frame_bits = 0u, locator_failed_capacity = 0u;
@@ -19934,6 +20820,26 @@ static std::vector<TestCase> build_cases() {
                         payload.size == 0u && !payload.data && payload.capacity == 0u,
                     id + ": invalid palette profile was accepted or retained output state");
         }
+    }});
+    cases.push_back({"1079_frame_payload_rejects_test_size_limit",
+                     "Frame payload rejects a byte count above the simulated platform limit",
+                     [](const fs::path&) {
+        const std::string id = "1079_frame_payload_rejects_test_size_limit";
+        const u8 frame_data[24] = {};
+        PpmParserState metadata;
+        makocode::ByteBuffer payload;
+        require(payload.append_ascii("stale"),
+                id + ": could not prepare stale output state");
+        u64 payload_bits = 99u, encoded_bit_count = 77u;
+        const u64 previous_limit = makocode_test_frame_payload_usize_max_override;
+        makocode_test_frame_payload_usize_max_override = 16u;
+        const bool extracted = frame_bits_to_payload(
+            frame_data, 192u, metadata, payload, payload_bits,
+            &encoded_bit_count, nullptr, 0u, nullptr);
+        makocode_test_frame_payload_usize_max_override = previous_limit;
+        require(!extracted && payload_bits == 0u && encoded_bit_count == 77u &&
+                    payload.size == 0u && !payload.data && payload.capacity == 0u,
+                id + ": byte-size overflow was not rejected before copying");
     }});
     cases.push_back({"1064_frame_payload_rejects_unsupported_encoded_schema",
                      "Frame payload extraction rejects unsupported encoded-tile schemas",
@@ -28986,6 +29892,7 @@ static std::vector<TestCase> build_cases() {
     }});
     cases.push_back({"0380_palette_mode_three_selects_rgb_cmy_wb","Palette mode three selects its eight-color palette",[](const fs::path&){
         const std::string id = "0380_palette_mode_three_selects_rgb_cmy_wb";
+        const fs::path case_work = make_work_dir(id);
         const PaletteColor* colors = nullptr;
         u32 count = 0u;
         require(palette_for_mode(3u, colors, count),
@@ -29011,7 +29918,7 @@ static std::vector<TestCase> build_cases() {
         u32 data_height = 0u;
         u64 bits_per_page = 0u, page_count = 0u;
         require(compute_page_layout(mapping, footer_config, frame_bit_count,
-                                    220u, 220u, footer, data_height,
+                                    240u, 240u, footer, data_height,
                                     bits_per_page, page_count, &encoder.ecc_info(),
                                     0.0, encoder.ecc_info().unknown_error_budget,
                                     encoder.ecc_info().overlay_erasure_budget) &&
@@ -29021,7 +29928,7 @@ static std::vector<TestCase> build_cases() {
         MetadataTile::PayloadRankMapCache rank_cache;
         MetadataTile::Values tile;
         require(encode_page_to_ppm(mapping, frame, frame_bit_count, 0u,
-                                   220u, 220u, 1u, bits_per_page,
+                                   240u, 240u, 1u, bits_per_page,
                                    &encoder.ecc_info(), 0.0, nullptr, 0u,
                                    footer, rendered,
                                    encoder.ecc_info().unknown_error_budget,
@@ -29031,10 +29938,10 @@ static std::vector<TestCase> build_cases() {
         makocode::PaletteSymbolProfile profile;
         require(makocode::palette_symbol_profile(8u, profile),
                 id + ": could not initialize the mode-three symbol profile");
-        const std::string ppm_header = "P6\n220 220\n255\n";
+        const std::string ppm_header = "P6\n240 240\n255\n";
         const u64* ranks = (const u64*)rank_cache.page_rank_map.data;
         require(ranks && rank_cache.page_rank_map.size ==
-                    (usize)220u * data_height * sizeof(u64),
+                    (usize)240u * data_height * sizeof(u64),
                 id + ": renderer did not publish the page rank map");
         for (u64 symbol = 0u; symbol < frame_bit_count / 32u; ++symbol) {
             u32 value = read_le_u32(frame.data + (usize)symbol * 4u);
@@ -29044,9 +29951,9 @@ static std::vector<TestCase> build_cases() {
             for (u32 dot = 0u; dot < 8u; ++dot) {
                 u64 expected_rank = symbol * 8u + dot;
                 usize pixel = 0u;
-                while (pixel < (usize)220u * data_height &&
+                while (pixel < (usize)240u * data_height &&
                        ranks[pixel] != expected_rank) ++pixel;
-                require(pixel < (usize)220u * data_height,
+                require(pixel < (usize)240u * data_height,
                         id + ": page rank map omitted a field-symbol dot");
                 usize offset = ppm_header.size() + pixel * 3u;
                 const PaletteColor& expected = colors[dots[dot]];
@@ -29057,6 +29964,140 @@ static std::vector<TestCase> build_cases() {
                         id + ": renderer used the wrong RGB/CMY/WB dot color");
             }
         }
+        fs::path page_path = case_work / "mode_three_page.ppm";
+        fs::path scaled_path = case_work / "mode_three_scaled.ppm";
+        write_file(page_path,
+                   std::string((const char*)rendered.data,
+                               (usize)rendered.size));
+        make_affine_scan(page_path, scaled_path, 480u, 480u, 2.0, 0.0, 0.0,
+                         0u, 255u);
+        PpmImage scaled_image = read_ppm(scaled_path);
+        require(scaled_image.width == 480u && scaled_image.height == 480u &&
+                    scaled_image.pixels.size() == (usize)480u * 480u * 3u,
+                id + ": scaled built-in page has the wrong raster size");
+        const u8* scaled_rgb_pixels = reinterpret_cast<const u8*>(
+            scaled_image.pixels.data());
+        makocode::ByteBuffer empty_input;
+        makocode::ByteBuffer control_frame, control_erasures;
+        u64 control_bit_count = 0u;
+        PpmParserState control_metadata;
+        bool retry_without_subgrid = false;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        makocode_test_fail_next_palette_text_allocation = false;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        const usize page_cell_count = (usize)240u * data_height;
+        const u64 payload_dot_count = (frame_bit_count / 32u) * 8u;
+        usize target_cell = 0u;
+        u64 target_rank = U64_MAX_VALUE;
+        u32 expected_area_symbol = 0xFFFFFFFFu;
+        for (; target_cell < page_cell_count; ++target_cell) {
+            u64 candidate_rank = ranks[target_cell];
+            if (candidate_rank >= payload_dot_count) continue;
+            const u32 candidate_symbol_index = (u32)(candidate_rank / 8u);
+            const u32 candidate_dot_index = (u32)(candidate_rank % 8u);
+            u8 candidate_dots[8] = {};
+            const u32 candidate_symbol = read_le_u32(
+                frame.data + (usize)candidate_symbol_index * 4u);
+            require(makocode::palette_symbol_to_dots(profile, candidate_symbol,
+                                                     candidate_dots),
+                    id + ": could not derive a source palette dot");
+            if (candidate_dots[candidate_dot_index] < 2u) continue;
+            target_rank = candidate_rank;
+            expected_area_symbol = candidate_dots[candidate_dot_index];
+            break;
+        }
+        require(target_cell < page_cell_count && target_rank < payload_dot_count,
+                id + ": page rank map contains no non-gray palette dot for the fallback probe");
+        const u32 selected_col = (u32)(target_cell % 240u);
+        const u32 selected_row = (u32)(target_cell / 240u);
+        makocode_test_mode_three_area_fixture_active = true;
+        bool control_extracted = ppm_extract_frame_bits(
+            empty_input, mapping, control_frame, control_bit_count,
+            control_metadata, false, &retry_without_subgrid, 1u, &control_erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, &tile,
+            scaled_rgb_pixels, 480u, 480u, 0u, true, true);
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        makocode::ByteBuffer extracted_frame, erasures;
+        u64 extracted_bit_count = 0u;
+        PpmParserState extracted_metadata;
+        retry_without_subgrid = false;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        makocode_test_mode_three_area_target_col = selected_col;
+        makocode_test_mode_three_area_target_row = selected_row;
+        makocode_test_mode_three_area_hits = 0u;
+        makocode_test_mode_three_area_symbol = 0xFFFFFFFFu;
+        makocode_test_mode_three_area_sample_count = 0u;
+        makocode_test_capture_mode_three_area_symbol = true;
+        makocode_test_fail_next_palette_text_allocation = true;
+        bool extracted = ppm_extract_frame_bits(
+            empty_input, mapping, extracted_frame, extracted_bit_count,
+            extracted_metadata, false, &retry_without_subgrid, 1u, &erasures,
+            nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, &tile,
+            scaled_rgb_pixels, 480u, 480u, 0u, true, true);
+        unsigned int palette_text_failure_hits =
+            makocode_test_palette_text_allocation_failure_hits;
+        unsigned long palette_text_failure_size = minify_allocation_failure_size;
+        unsigned long palette_text_failure_ordinal = minify_allocation_failure_at;
+        makocode_test_fail_next_palette_text_allocation = false;
+        makocode_test_mode_three_area_fixture_active = false;
+        makocode_test_capture_mode_three_area_symbol = false;
+        const unsigned int mode_three_area_hits = makocode_test_mode_three_area_hits;
+        const u32 mode_three_area_symbol = makocode_test_mode_three_area_symbol;
+        const u64 mode_three_area_sample_count =
+            makocode_test_mode_three_area_sample_count;
+        makocode_test_mode_three_area_target_col = 0xFFFFFFFFu;
+        makocode_test_mode_three_area_target_row = 0xFFFFFFFFu;
+        makocode_test_mode_three_area_hits = 0u;
+        makocode_test_mode_three_area_symbol = 0xFFFFFFFFu;
+        makocode_test_mode_three_area_sample_count = 0u;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_count = 0ul;
+        require(palette_text_failure_hits == 1u &&
+                    palette_text_failure_ordinal > 0ul &&
+                    palette_text_failure_size == 64ul && control_extracted &&
+                    extracted && control_metadata.has_encoded_tile &&
+                    extracted_metadata.has_encoded_tile &&
+                    control_metadata.has_affine_transform &&
+                    extracted_metadata.has_affine_transform &&
+                    control_metadata.has_palette_text &&
+                    !extracted_metadata.has_palette_text &&
+                    control_bit_count == frame_bit_count &&
+                    extracted_bit_count == frame_bit_count &&
+                    mode_three_area_hits > 0u &&
+                    mode_three_area_sample_count > 0u,
+                id + ": built-in mode-three page did not decode; hits=" +
+                    std::to_string(palette_text_failure_hits) + " ordinal=" +
+                    std::to_string(palette_text_failure_ordinal) + " size=" +
+                    std::to_string(palette_text_failure_size) + " control=" +
+                    std::to_string(control_extracted) + "/" +
+                    std::to_string(control_metadata.has_encoded_tile) + "/" +
+                    std::to_string(control_metadata.has_affine_transform) +
+                    " fault=" + std::to_string(extracted) + "/" +
+                    std::to_string(extracted_metadata.has_encoded_tile) + "/" +
+                    std::to_string(extracted_metadata.has_affine_transform) +
+                    " area=" + std::to_string(mode_three_area_hits) + "/" +
+                    std::to_string(mode_three_area_symbol) + "/" +
+                    std::to_string(mode_three_area_sample_count));
+        require(mode_three_area_symbol == expected_area_symbol,
+                id + ": built-in mode-three area sample selected the wrong palette dot; "
+                    "target=" + std::to_string(selected_col) + "," +
+                    std::to_string(selected_row) + " expected=" +
+                    std::to_string(expected_area_symbol) + " actual=" +
+                    std::to_string(mode_three_area_symbol));
+        require(extracted_bit_count == control_bit_count &&
+                    extracted_frame.size == control_frame.size &&
+                    std::memcmp(extracted_frame.data, control_frame.data,
+                                (usize)control_frame.size) == 0,
+                id + ": built-in mode-three fallback changed the control frame");
+        require(control_frame.size == frame.size &&
+                    std::memcmp(control_frame.data, frame.data,
+                                (usize)frame.size) == 0,
+                id + ": scaled control extraction changed the encoded frame");
     }});
     cases.push_back({"0381_color_mode_samples_rejects_unknown_mode","Unknown color modes have no pixel samples",[](const fs::path&){
         const std::string id = "0381_color_mode_samples_rejects_unknown_mode";
@@ -29068,6 +30109,291 @@ static std::vector<TestCase> build_cases() {
                     color_mode_samples_per_pixel(4u) == 0u &&
                     color_mode_samples_per_pixel(255u) == 0u,
                 id + ": unknown color mode was assigned pixel samples");
+    }});
+    cases.push_back({"1080_monochrome_palette_threshold_uses_encoded_tile",
+                     "Monochrome extraction uses the encoded tile luminance midpoint",
+                     [](const fs::path&) {
+        const std::string id = "1080_monochrome_palette_threshold_uses_encoded_tile";
+        ImageMappingConfig mode_three_mapping;
+        mode_three_mapping.color_channels = 3u;
+        makocode::EncoderContext encoder;
+        encoder.config.palette_size = 8u;
+        encoder.config.ecc_redundancy = 0.75;
+        const char payload[] = "threshold midpoint payload";
+        require(encoder.set_payload((const u8*)payload, sizeof(payload) - 1u) &&
+                    encoder.build(),
+                id + ": could not build the eight-color symbol stream");
+        makocode::ByteBuffer source_frame;
+        u64 source_bit_count = 0u;
+        require(build_frame_bits(encoder, source_frame, source_bit_count),
+                id + ": could not build the source frame");
+        PageFooterConfig footer_config;
+        FooterLayout footer;
+        u32 data_height = 0u;
+        u64 bits_per_page = 0u, page_count = 0u;
+        require(compute_page_layout(mode_three_mapping, footer_config,
+                                    source_bit_count, 240u, 240u, footer,
+                                    data_height, bits_per_page, page_count,
+                                    &encoder.ecc_info(), 0.0,
+                                    encoder.ecc_info().unknown_error_budget,
+                                    encoder.ecc_info().overlay_erasure_budget) &&
+                    page_count == 1u,
+                id + ": could not lay out the mode-three page");
+        makocode::ByteBuffer rendered;
+        MetadataTile::PayloadRankMapCache rank_cache;
+        MetadataTile::Values threshold_tile;
+        require(encode_page_to_ppm(mode_three_mapping, source_frame,
+                                   source_bit_count, 0u, 240u, 240u, 1u,
+                                   bits_per_page, &encoder.ecc_info(), 0.0,
+                                   nullptr, 0u, footer, rendered,
+                                   encoder.ecc_info().unknown_error_budget,
+                                   encoder.ecc_info().overlay_erasure_budget,
+                                   true, &threshold_tile, &rank_cache, page_count),
+                id + ": could not render the mode-three tile");
+        require(threshold_tile.palette_count == 8u &&
+                    !threshold_tile.palette_is_custom,
+                id + ": expected a built-in eight-color metadata palette");
+        for (u32 symbol = 0u; symbol < threshold_tile.palette_count; ++symbol) {
+            u8 shade = (u8)(120u + (20u * symbol) /
+                            (threshold_tile.palette_count - 1u));
+            threshold_tile.palette[symbol] = {shade, shade, shade};
+        }
+        require(MetadataTile::metadata_values_sane(threshold_tile),
+                id + ": low-contrast palette failed metadata validation");
+        MetadataTile::Values encoded_tile_check = threshold_tile;
+        makocode::ByteBuffer encoded_tile_bits;
+        require(MetadataTile::build_tile_bits(encoded_tile_check,
+                                              encoded_tile_bits),
+                id + ": low-contrast palette could not be encoded");
+
+        const u32 raster_width = 480u;
+        const u32 raster_height = 480u;
+        std::vector<u8> darker_pixels((usize)raster_width * raster_height * 3u);
+        for (usize pixel = 0u; pixel < (usize)raster_width * raster_height; ++pixel) {
+            const u8 shade = (pixel & 1u) ? 129u : 128u;
+            for (u32 channel = 0u; channel < 3u; ++channel) {
+                darker_pixels[pixel * 3u + channel] = shade;
+            }
+        }
+        ImageMappingConfig monochrome_mapping;
+        require(monochrome_mapping.color_channels == 1u &&
+                    !mapping_has_custom_palette(monochrome_mapping),
+                id + ": fixture did not use the built-in monochrome mapping");
+        makocode::ByteBuffer empty_input;
+        makocode::ByteBuffer darker_frame;
+        u64 darker_bit_count = 0u;
+        PpmParserState darker_state;
+        bool darker_retry = false;
+        makocode_test_capture_monochrome_threshold = true;
+        makocode_test_monochrome_threshold_capture_hits = 0u;
+        makocode_test_monochrome_threshold_value = 0.0;
+        makocode_test_mode_three_area_fixture_active = true;
+        makocode_test_fail_next_palette_text_allocation = true;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        minify_allocation_count = 0ul;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        ppm_extract_frame_bits(
+            empty_input, monochrome_mapping, darker_frame, darker_bit_count,
+            darker_state, false, &darker_retry, 1u, nullptr, nullptr, nullptr,
+            nullptr, nullptr, nullptr, false, nullptr, &threshold_tile,
+            darker_pixels.data(), raster_width, raster_height, 0u, true, false);
+        unsigned int palette_text_failures =
+            makocode_test_palette_text_allocation_failure_hits;
+        unsigned int threshold_capture_hits =
+            makocode_test_monochrome_threshold_capture_hits;
+        double threshold_value = makocode_test_monochrome_threshold_value;
+        makocode_test_fail_next_palette_text_allocation = false;
+        makocode_test_mode_three_area_fixture_active = false;
+        makocode_test_capture_monochrome_threshold = false;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        minify_allocation_failure_at = 0ul;
+        minify_allocation_failure_size = 0ul;
+        minify_allocation_count = 0ul;
+        require(palette_text_failures == 1u,
+                id + ": known-tile palette-text failure path was not reached");
+        require(threshold_capture_hits == 1u && threshold_value == 127.5,
+                id + ": spread-20 palette did not retain the default threshold; got " +
+                    std::to_string(threshold_value));
+
+        makocode::EncoderContext binary_encoder;
+        binary_encoder.config.palette_size = 2u;
+        binary_encoder.config.ecc_redundancy = 0.75;
+        const char binary_payload[] = "two-color threshold payload";
+        require(binary_encoder.set_payload((const u8*)binary_payload,
+                                           sizeof(binary_payload) - 1u) &&
+                    binary_encoder.build(),
+                id + ": could not build the two-color symbol stream");
+        makocode::ByteBuffer binary_frame;
+        u64 binary_bit_count = 0u;
+        require(build_frame_bits(binary_encoder, binary_frame, binary_bit_count),
+                id + ": could not build the two-color source frame");
+        PageFooterConfig binary_footer_config;
+        FooterLayout binary_footer;
+        u32 binary_data_height = 0u;
+        u64 binary_bits_per_page = 0u, binary_page_count = 0u;
+        require(compute_page_layout(monochrome_mapping, binary_footer_config,
+                                    binary_bit_count, 240u, 240u, binary_footer,
+                                    binary_data_height, binary_bits_per_page,
+                                    binary_page_count, &binary_encoder.ecc_info(),
+                                    0.0,
+                                    binary_encoder.ecc_info().unknown_error_budget,
+                                    binary_encoder.ecc_info().overlay_erasure_budget) &&
+                    binary_page_count == 1u,
+                id + ": could not lay out the two-color page");
+        makocode::ByteBuffer binary_rendered;
+        MetadataTile::Values binary_tile;
+        MetadataTile::PayloadRankMapCache binary_rank_cache;
+        require(encode_page_to_ppm(
+                    monochrome_mapping, binary_frame, binary_bit_count, 0u,
+                    240u, 240u, 1u, binary_bits_per_page,
+                    &binary_encoder.ecc_info(), 0.0, nullptr, 0u,
+                    binary_footer, binary_rendered,
+                    binary_encoder.ecc_info().unknown_error_budget,
+                    binary_encoder.ecc_info().overlay_erasure_budget, true,
+                    &binary_tile, &binary_rank_cache, binary_page_count) &&
+                    binary_tile.palette_count == 2u &&
+                    !binary_tile.palette_is_custom,
+                id + ": could not render a valid two-color tile");
+
+        MetadataTile::Values mode_mismatch_tile = binary_tile;
+        mode_mismatch_tile.palette[0] = {0u, 0u, 0u};
+        mode_mismatch_tile.palette[1] = {255u, 255u, 255u};
+        mode_mismatch_tile.palette[2] = {0u, 0u, 0u};
+        require(MetadataTile::metadata_values_sane(mode_mismatch_tile),
+                id + ": black/white mode-mismatch tile failed metadata validation");
+        const PaletteColor* mode_three_palette = nullptr;
+        u32 mode_three_palette_count = 0u;
+        require(palette_for_mode(mode_three_mapping.color_channels,
+                                 mode_three_palette,
+                                 mode_three_palette_count) &&
+                    mode_three_palette_count == 8u &&
+                    mode_three_palette_count != mode_mismatch_tile.palette_count,
+                id + ": fixture did not create a mode-three palette-size mismatch");
+        makocode::ByteBuffer mode_mismatch_frame;
+        u64 mode_mismatch_bit_count = 0u;
+        PpmParserState mode_mismatch_state;
+        bool mode_mismatch_retry = false;
+        makocode_test_capture_palette_slot_two = true;
+        makocode_test_palette_slot_two_capture_hits = 0u;
+        makocode_test_palette_slot_two_r = 0u;
+        makocode_test_palette_slot_two_g = 0u;
+        makocode_test_palette_slot_two_b = 0u;
+        makocode_test_palette_slot_two_captured_count = 0u;
+        makocode_test_palette_slot_two_captured_custom = 0u;
+        makocode_test_palette_slot_two_captured_mode = 0u;
+        makocode_test_mode_three_area_fixture_active = true;
+        makocode_test_palette_text_failure_count = 2u;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        makocode_test_fail_next_palette_text_allocation = true;
+        ppm_extract_frame_bits(
+            empty_input, mode_three_mapping, mode_mismatch_frame,
+            mode_mismatch_bit_count, mode_mismatch_state, false,
+            &mode_mismatch_retry, 1u, nullptr, nullptr, nullptr, nullptr,
+            nullptr, nullptr, false, nullptr, &mode_mismatch_tile,
+            darker_pixels.data(), raster_width, raster_height, 0u, true, false);
+        unsigned int mode_mismatch_capture_hits =
+            makocode_test_palette_slot_two_capture_hits;
+        PaletteColor captured_mode_mismatch_palette_slot_two = {
+            makocode_test_palette_slot_two_r,
+            makocode_test_palette_slot_two_g,
+            makocode_test_palette_slot_two_b};
+        const unsigned int captured_mode_mismatch_count =
+            makocode_test_palette_slot_two_captured_count;
+        const unsigned int captured_mode_mismatch_custom =
+            makocode_test_palette_slot_two_captured_custom;
+        const unsigned int captured_mode_mismatch_mode =
+            makocode_test_palette_slot_two_captured_mode;
+        const unsigned int mode_mismatch_palette_text_failure_hits =
+            makocode_test_palette_text_allocation_failure_hits;
+        makocode_test_capture_palette_slot_two = false;
+        makocode_test_palette_slot_two_capture_hits = 0u;
+        makocode_test_mode_three_area_fixture_active = false;
+        makocode_test_fail_next_palette_text_allocation = false;
+        makocode_test_palette_text_failure_count = 8u;
+        makocode_test_palette_text_allocation_failure_hits = 0u;
+        require(mode_mismatch_capture_hits == 1u &&
+                    mode_mismatch_palette_text_failure_hits == 1u &&
+                    captured_mode_mismatch_count == 2u &&
+                    captured_mode_mismatch_mode == 3u &&
+                    captured_mode_mismatch_custom == 0u &&
+                    captured_mode_mismatch_palette_slot_two.r == 0u &&
+                    captured_mode_mismatch_palette_slot_two.g == 0u &&
+                    captured_mode_mismatch_palette_slot_two.b == 0u,
+                id + ": count-mismatch guard did not preserve mode-three palette slot two; "
+                    "text_failures=" +
+                    std::to_string(mode_mismatch_palette_text_failure_hits) +
+                    " count=" +
+                    std::to_string(captured_mode_mismatch_count) +
+                    " mode=" + std::to_string(captured_mode_mismatch_mode) +
+                    " custom=" + std::to_string(captured_mode_mismatch_custom) +
+                    " p2=" + std::to_string(captured_mode_mismatch_palette_slot_two.r) + "," +
+                    std::to_string(captured_mode_mismatch_palette_slot_two.g) + "," +
+                    std::to_string(captured_mode_mismatch_palette_slot_two.b));
+
+        const PaletteColor mismatch_colors[] = {{0u, 120u, 0u},
+                                                 {0u, 0u, 120u}};
+        for (u32 mismatch_index = 0u; mismatch_index < 2u; ++mismatch_index) {
+            MetadataTile::Values mismatch_tile = binary_tile;
+            mismatch_tile.palette_is_custom = false;
+            mismatch_tile.palette[0] = mismatch_colors[mismatch_index];
+            mismatch_tile.palette[1] = {255u, 255u, 255u};
+            require(MetadataTile::metadata_values_sane(mismatch_tile),
+                    id + ": nonstandard two-color palette failed metadata validation");
+
+            makocode::ByteBuffer mismatch_frame;
+            u64 mismatch_bit_count = 0u;
+            PpmParserState mismatch_state;
+            bool mismatch_retry = false;
+            makocode_test_capture_monochrome_threshold = true;
+            makocode_test_monochrome_threshold_capture_hits = 0u;
+            makocode_test_monochrome_threshold_value = 0.0;
+            makocode_test_mode_three_area_fixture_active = true;
+            makocode_test_fail_next_palette_text_allocation = true;
+            makocode_test_palette_text_failure_count = 2u;
+            makocode_test_palette_text_allocation_failure_hits = 0u;
+            minify_allocation_count = 0ul;
+            minify_allocation_failure_at = 0ul;
+            minify_allocation_failure_size = 0ul;
+            ppm_extract_frame_bits(
+                empty_input, monochrome_mapping, mismatch_frame,
+                mismatch_bit_count, mismatch_state, false, &mismatch_retry,
+                1u, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                false, nullptr, &mismatch_tile, darker_pixels.data(),
+                raster_width, raster_height, 0u, true, false);
+            unsigned int mismatch_palette_failures =
+                makocode_test_palette_text_allocation_failure_hits;
+            unsigned int mismatch_threshold_hits =
+                makocode_test_monochrome_threshold_capture_hits;
+            double mismatch_threshold =
+                makocode_test_monochrome_threshold_value;
+            makocode_test_fail_next_palette_text_allocation = false;
+            makocode_test_palette_text_failure_count = 8u;
+            makocode_test_mode_three_area_fixture_active = false;
+            makocode_test_capture_monochrome_threshold = false;
+            makocode_test_monochrome_threshold_capture_hits = 0u;
+            makocode_test_monochrome_threshold_value = 0.0;
+            makocode_test_palette_text_allocation_failure_hits = 0u;
+            minify_allocation_failure_at = 0ul;
+            minify_allocation_failure_size = 0ul;
+            minify_allocation_count = 0ul;
+
+            const u32 dark_luminance = (u32)MetadataTile::rgb_luminance_u8(
+                mismatch_colors[mismatch_index].r,
+                mismatch_colors[mismatch_index].g,
+                mismatch_colors[mismatch_index].b);
+            const u32 light_luminance = (u32)MetadataTile::rgb_luminance_u8(
+                255u, 255u, 255u);
+            const double expected_threshold =
+                ((double)dark_luminance + (double)light_luminance) * 0.5;
+            require(mismatch_palette_failures == 1u,
+                    id + ": two-color palette-text failure count was " +
+                        std::to_string(mismatch_palette_failures));
+            require(mismatch_threshold_hits == 1u &&
+                        mismatch_threshold == expected_threshold,
+                    id + ": nonstandard RGB mismatch did not preserve its palette midpoint; got " +
+                        std::to_string(mismatch_threshold));
+        }
     }});
     cases.push_back({"0382_footer_lookup_rejects_unsupported_glyph","Footer glyph lookup rejects unsupported bytes",[](const fs::path&){
         const std::string id = "0382_footer_lookup_rejects_unsupported_glyph";
@@ -30898,10 +32224,12 @@ int main(int argc, char** argv) {
                        test.id == "0312_fiducial_border_bounds_affine" ||
                        test.id == "0300_affine_confidence_clips_border_neighbors" ||
                        test.id == "1078_affine_fallback_nearest_custom_palette" ||
+                       test.id == "0380_palette_mode_three_selects_rgb_cmy_wb" ||
                        test.id == "0301_affine_confidence_skips_off_page_samples" ||
                        test.id == "0302_fiducial_partial_allocation_is_released" ||
                        test.id == "0310_ppm_extract_rank_map_allocation_failure" ||
                        test.id == "0315_known_tile_palette_text_allocation_failure" ||
+                       test.id == "1080_monochrome_palette_threshold_uses_encoded_tile" ||
                        test.id == "0322_fiducial_sampling_integral_allocation_fallback" ||
                        test.id == "0324_fiducial_center_allocation_failure_cleans_up" ||
                        test.id == "0331_vertical_scale_uses_average_span_after_pitch_allocation_failure" ||
@@ -31050,7 +32378,8 @@ int main(int argc, char** argv) {
                 const auto& test = parallel_cases[index];
                 try {
                     { ScopedTestQuietDiagnostics quiet_scope(quiet); test.run(output_root()); }
-                    std::lock_guard<std::mutex> lock(output_mutex); std::cout << pass_label << test.id << "\n";
+                    std::lock_guard<std::mutex> lock(output_mutex);
+                    std::cout << pass_label << test.id << "\n";
                 } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
                     failed.fetch_add(1);
                     std::lock_guard<std::mutex> lock(output_mutex); std::cerr << fail_label << test.id << ": " << error.what() << "\n";
