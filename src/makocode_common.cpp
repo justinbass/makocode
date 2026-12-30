@@ -1487,11 +1487,13 @@ bool multiply_divide_u64(u64 left,
 
 #ifdef MAKOCODE_TEST_BUILD
 thread_local bool makocode_test_quiet_stderr = false;
+thread_local bool makocode_test_quiet_stdout = false;
 #endif
 
 void console_write(int fd, const char* text) {
 #ifdef MAKOCODE_TEST_BUILD
     if (fd == 2 && makocode_test_quiet_stderr) return;
+    if (fd == 1 && makocode_test_quiet_stdout) return;
 #endif
     usize len = ascii_length(text);
     makocode_platform_write(fd, text, len);

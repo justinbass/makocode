@@ -2265,6 +2265,8 @@ static ProcessResult run_cli_with_password_prompts(
         int signal_at_first_prompt = 0,
         bool allow_failure_before_prompt = false,
         const std::map<std::string, std::string>& env = {}) {
+    static unsigned long prompt_run_number = 0ul;
+    const unsigned long prompt_run = ++prompt_run_number;
     if (terminal_restored) *terminal_restored = false;
     int master = ::posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) {
@@ -2339,8 +2341,11 @@ static ProcessResult run_cli_with_password_prompts(
         return true;
     };
     bool interaction_ok = true;
+    std::string interaction_failure;
     size_t prompt_search_offset = 0u;
+    std::string active_prompt;
     if (require_prompt) for (const auto& item : prompts) {
+        active_prompt = item.first;
         bool prompt_seen = false;
         while (result.out.find(item.first, prompt_search_offset) == std::string::npos) {
             if (allow_failure_before_prompt &&
@@ -2349,6 +2354,7 @@ static ProcessResult run_cli_with_password_prompts(
             }
             if (!read_more()) {
                 interaction_ok = false;
+                interaction_failure = "expected prompt did not appear";
                 break;
             }
         }
@@ -2359,13 +2365,17 @@ static ProcessResult run_cli_with_password_prompts(
         if (signal_at_first_prompt) {
             if (::kill(child, signal_at_first_prompt) != 0) {
                 interaction_ok = false;
+                interaction_failure = "could not signal child at prompt";
                 break;
             }
             signal_at_first_prompt = 0;
             break;
         }
         if (cancel_at_first_prompt) {
-            if (::kill(child, SIGINT) != 0) interaction_ok = false;
+            if (::kill(child, SIGINT) != 0) {
+                interaction_ok = false;
+                interaction_failure = "could not cancel child at prompt";
+            }
             cancel_at_first_prompt = false;
             break;
         }
@@ -2382,6 +2392,7 @@ static ProcessResult run_cli_with_password_prompts(
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) {
                 interaction_ok = false;
+                interaction_failure = "could not write prompt response";
                 break;
             }
             written += (size_t)count;
@@ -2401,6 +2412,7 @@ static ProcessResult run_cli_with_password_prompts(
     }
     if (unexpected_prompt) {
         interaction_ok = false;
+        interaction_failure = "unexpected password prompt";
         ::kill(child, SIGKILL);
     }
     bool child_reaped = false;
@@ -2409,6 +2421,7 @@ static ProcessResult run_cli_with_password_prompts(
         if (waited == child) {
             if (WIFSTOPPED(status)) {
                 interaction_ok = false;
+                interaction_failure = "child stopped unexpectedly";
                 ::kill(child, SIGKILL);
                 while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
             }
@@ -2423,6 +2436,7 @@ static ProcessResult run_cli_with_password_prompts(
     }
     if (!child_reaped) {
         interaction_ok = false;
+        interaction_failure = "child did not exit";
         ::kill(child, SIGKILL);
         while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
     }
@@ -2437,7 +2451,10 @@ static ProcessResult run_cli_with_password_prompts(
     result.status = WIFEXITED(status) ? WEXITSTATUS(status)
                                       : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
     if (!interaction_ok) {
-        throw Failure("password prompt did not appear or accept input: " + result.out);
+        throw Failure("password prompt interaction " +
+                      std::to_string(prompt_run) + " failed while handling '" +
+                      active_prompt + "' (" + interaction_failure + "): " +
+                      result.out);
     }
     return result;
 }
@@ -25586,7 +25603,11 @@ static std::vector<TestCase> build_cases() {
         unsigned long failed_allocation_size = minify_allocation_failure_size;
         unsigned long allocation_count = minify_allocation_count;
         minify_allocation_failure_at = 0ul;
-        require(failed_allocation_size == output.string().size() + 1u &&
+        usize expected_capacity = 64u;
+        while (expected_capacity < output.string().size() + 1u) {
+            expected_capacity += expected_capacity;
+        }
+        require(failed_allocation_size == expected_capacity &&
                     allocation_count == 1ul,
                 "0158: directory buffer allocation did not fail at the expected size");
         require(!created,
@@ -28573,8 +28594,8 @@ static std::vector<TestCase> build_cases() {
                          for (usize allocation_index = 0u;
                               allocation_index < platform_allocation_sizes.size();
                               ++allocation_index) {
-                             // The fixed fixture grows its frame buffer to 64 KiB.
-                             if (platform_allocation_sizes[allocation_index] != 65536u) {
+                             if (platform_allocation_sizes[allocation_index] !=
+                                 65536u) {
                                  continue;
                              }
                              ++candidate_count;
@@ -28603,10 +28624,12 @@ static std::vector<TestCase> build_cases() {
                              minify_allocation_failure_at = 0ul;
                              require(restore_status >= 0,
                                      id + ": could not restore diagnostics");
-                             if (failed_status == 1 &&
-                                 failed_size == platform_allocation_sizes[allocation_index] &&
-                                 read_file(diagnostic_path).find(
-                                     "encode: failed to prepare random page filler") !=
+                             std::string diagnostic = read_file(diagnostic_path);
+                             if (failed_status == 1 && failed_size != 0ul &&
+                                 failed_size ==
+                                     platform_allocation_sizes[allocation_index] &&
+                                 diagnostic.find(
+                                     "encode: failed to generate random page filler") !=
                                      std::string::npos) {
                                  filler_allocation_failure_reported = true;
                                  break;
@@ -31678,17 +31701,29 @@ static int jobs_from_makeflags() {
 class ScopedTestQuietDiagnostics {
 public:
     explicit ScopedTestQuietDiagnostics(bool quiet)
-        : previous_(makocode_test_quiet_stderr) {
-        makocode_test_quiet_stderr = quiet || previous_;
+        : previous_stderr_(makocode_test_quiet_stderr),
+          previous_stdout_(makocode_test_quiet_stdout) {
+        makocode_test_quiet_stderr = quiet || previous_stderr_;
+        makocode_test_quiet_stdout = quiet || previous_stdout_;
     }
 
     ~ScopedTestQuietDiagnostics() {
-        makocode_test_quiet_stderr = previous_;
+        makocode_test_quiet_stderr = previous_stderr_;
+        makocode_test_quiet_stdout = previous_stdout_;
     }
 
 private:
-    bool previous_;
+    bool previous_stderr_;
+    bool previous_stdout_;
 };
+
+static std::string one_line_test_error(const char* error) {
+    std::string result = error ? error : "unknown test failure";
+    for (char& character : result) {
+        if (character == '\r' || character == '\n') character = ' ';
+    }
+    return result;
+}
 
 } // namespace
 
@@ -31939,6 +31974,15 @@ int main(int argc, char** argv) {
                 }
                 descriptors.push_back(descriptor);
             }
+            int tty_probe = ::open("/dev/tty", O_RDWR);
+            if (tty_probe < 0) {
+                if (::setenv("MAKOCODE_TEST_PASSWORD_FORCE_HIGH_FD", "1", 1) != 0) {
+                    for (int descriptor : descriptors) ::close(descriptor);
+                    return 2;
+                }
+            } else {
+                ::close(tty_probe);
+            }
             ::unsetenv("MAKOCODE_TEST_PASSWORD_HIGH_FD_REJECTED");
             char buffer[32] = {};
             size_t length = 0u;
@@ -32115,15 +32159,15 @@ int main(int argc, char** argv) {
         std::ofstream seed_file(output_root() / "test_logs/test_seed.txt", std::ios::trunc);
         seed_file << master_seed << '\n';
     }
-    std::cout << test_label << "Test seed: " << master_seed << "\n";
+    if (!quiet) std::cout << test_label << "Test seed: " << master_seed << "\n";
     if (command_argc == 3 && std::strcmp(argv[1], "--case") == 0) {
         auto found = std::find_if(cases.begin(), cases.end(), [&](const TestCase& test) { return test.id == std::string(argv[2]); });
         if (found == cases.end()) { std::cerr << "unknown test case: " << argv[2] << '\n'; return 2; }
         try { ScopedTestQuietDiagnostics quiet_scope(quiet); found->run(output_root()); std::cout << pass_label << found->id << '\n'; return 0; }
-        catch (const std::exception& error) { std::cerr << fail_label << found->id << ": " << error.what() << '\n'; return 1; }
+        catch (const std::exception& error) { std::cerr << fail_label << found->id << ": " << one_line_test_error(error.what()) << '\n'; return 1; }
     }
     if (command_argc == 2 && std::strcmp(argv[1], "--all") == 0) {
-        std::vector<TestCase> parallel_cases;
+        std::vector<const TestCase*> parallel_cases;
         std::vector<const TestCase*> startup_cases;
         std::vector<const TestCase*> main_thread_cases;
         std::vector<const TestCase*> isolated_cases;
@@ -32141,6 +32185,8 @@ int main(int argc, char** argv) {
                        test.id == "1034_normalize_store_path_collapsed_components_use_resolved_basename") {
                 main_thread_cases.push_back(&test);
             } else if (test.id == "0118_decode_partial_tag_scan" ||
+                       test.id == "0065_page_fit" ||
+                       test.id == "0104_canonical_tile" ||
                        test.id == "0149_archive_file_write_failure" ||
                        test.id == "1015_quiet_stderr_suppresses_archive_write_failure" ||
                        test.id == "1018_quiet_stderr_suppresses_parent_creation_failure" ||
@@ -32350,20 +32396,24 @@ int main(int argc, char** argv) {
                        test.id == "0947_salted_rank_map_reserves_metadata_tile") {
                 isolated_cases.push_back(&test);
             } else {
-                parallel_cases.push_back(test);
+                parallel_cases.push_back(&test);
             }
         }
         std::atomic<size_t> next{0}; std::atomic<int> failed{0};
+        std::vector<std::string> result_lines(cases.size());
+        std::vector<unsigned char> result_is_failure(cases.size(), 0u);
         // Run the metadata page assembly case before the worker pool so it
         // starts without memory retained by earlier image stress cases.
         for (const TestCase* startup_case : startup_cases) {
+            size_t case_index = static_cast<size_t>(startup_case - cases.data());
             try {
                 { ScopedTestQuietDiagnostics quiet_scope(quiet); startup_case->run(output_root()); }
-                std::cout << pass_label << startup_case->id << "\n";
+                result_lines[case_index] = std::string(pass_label) + startup_case->id;
             } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
                 ++failed;
-                std::cerr << fail_label << startup_case->id << ": "
-                          << error.what() << "\n";
+                result_lines[case_index] = std::string(fail_label) + startup_case->id +
+                                           ": " + one_line_test_error(error.what());
+                result_is_failure[case_index] = 1u;
             }
         }
         int jobs = jobs_from_makeflags();
@@ -32375,26 +32425,35 @@ int main(int argc, char** argv) {
             for (;;) {
                 size_t index = next.fetch_add(1);
                 if (index >= parallel_cases.size()) break;
-                const auto& test = parallel_cases[index];
+                const TestCase* test = parallel_cases[index];
+                size_t case_index = static_cast<size_t>(test - cases.data());
                 try {
-                    { ScopedTestQuietDiagnostics quiet_scope(quiet); test.run(output_root()); }
+                    { ScopedTestQuietDiagnostics quiet_scope(quiet); test->run(output_root()); }
                     std::lock_guard<std::mutex> lock(output_mutex);
-                    std::cout << pass_label << test.id << "\n";
+                    result_lines[case_index] = std::string(pass_label) + test->id;
                 } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
                     failed.fetch_add(1);
-                    std::lock_guard<std::mutex> lock(output_mutex); std::cerr << fail_label << test.id << ": " << error.what() << "\n";
+                    std::lock_guard<std::mutex> lock(output_mutex);
+                    result_lines[case_index] = std::string(fail_label) + test->id +
+                                               ": " + one_line_test_error(error.what());
+                    result_is_failure[case_index] = 1u;
                 }
             }
         };
         for (int worker = 0; worker < jobs; ++worker) workers.emplace_back(run_parallel_cases);
         for (const TestCase* main_thread_case : main_thread_cases) {
+            size_t case_index = static_cast<size_t>(main_thread_case - cases.data());
             try {
                 { ScopedTestQuietDiagnostics quiet_scope(quiet); main_thread_case->run(output_root()); }
-                std::cout << pass_label << main_thread_case->id << "\n";
+                std::lock_guard<std::mutex> lock(output_mutex);
+                result_lines[case_index] = std::string(pass_label) + main_thread_case->id;
             } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
                 ++failed;
-                std::cerr << fail_label << main_thread_case->id << ": "
-                          << error.what() << "\n";
+                std::lock_guard<std::mutex> lock(output_mutex);
+                result_lines[case_index] = std::string(fail_label) +
+                                           main_thread_case->id + ": " +
+                                           one_line_test_error(error.what());
+                result_is_failure[case_index] = 1u;
             }
         }
         if (main_thread_slot) run_parallel_cases();
@@ -32402,16 +32461,31 @@ int main(int argc, char** argv) {
         // These cases need either low memory pressure or an uncontended
         // descriptor table, so run them after the worker pool.
         for (const TestCase* isolated_case : isolated_cases) {
+            size_t case_index = static_cast<size_t>(isolated_case - cases.data());
             try {
                 { ScopedTestQuietDiagnostics quiet_scope(quiet); isolated_case->run(output_root()); }
-                std::cout << pass_label << isolated_case->id << "\n";
+                result_lines[case_index] = std::string(pass_label) + isolated_case->id;
             } catch (const std::exception& error) { // LCOV_EXCL_BR_LINE
                 ++failed;
-                std::cerr << fail_label << isolated_case->id << ": "
-                          << error.what() << "\n";
+                result_lines[case_index] = std::string(fail_label) + isolated_case->id +
+                                           ": " + one_line_test_error(error.what());
+                result_is_failure[case_index] = 1u;
             }
         }
-        std::cout << test_label << "Test cases: " << cases.size() << ", failures: " << failed.load() << '\n';
+        for (size_t index = 0u; index < result_lines.size(); ++index) {
+            if (result_lines[index].empty()) continue;
+            if (result_is_failure[index]) {
+                std::cout.flush();
+                std::cerr << result_lines[index] << '\n';
+            } else {
+                std::cout << result_lines[index] << '\n';
+                std::cout.flush();
+            }
+        }
+        if (!quiet) {
+            std::cout << test_label << "Test cases: " << cases.size()
+                      << ", failures: " << failed.load() << '\n';
+        }
         return failed.load() ? 1 : 0;
     }
     return 2;

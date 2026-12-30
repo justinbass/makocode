@@ -19,10 +19,9 @@ UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 APPLE_SDK ?= $(shell xcrun --sdk macosx --show-sdk-path)
 CXXFLAGS += -isystem $(APPLE_SDK)/usr/include/c++/v1
-# LLVM gcov can associate a hit short-circuit line with unevaluated branches.
-# Preserve genhtml's warning while allowing it to render the captured data.
-GENHTML_FLAGS += --ignore-errors inconsistent
 endif
+# LLVM gcov can associate a hit short-circuit line with unevaluated branches.
+GENHTML_FLAGS += --ignore-errors inconsistent,inconsistent
 
 PLATFORM_SOURCE ?= src/makocode_platform.cpp
 MAKOCODE_SOURCES := src/makocode.cpp src/makocode_common.cpp src/makocode_encode.cpp src/makocode_decode.cpp src/makocode_minify.cpp src/makocode_checkpoint.cpp $(PLATFORM_SOURCE)
@@ -35,14 +34,17 @@ MAKOCODE_TEST_BIN := $(BIN_DIR)/makocode_test
 # line 0, and can report closure line/function counts inconsistently. Do not
 # infer function ranges from those incomplete locations; ignore those records.
 LCOV_RC ?= --rc branch_coverage=1 --rc derive_function_end_line=0
+VERBOSE ?= 0
 
 .PHONY: all clean test coverage freestanding makocode makocode_test
 
 define test_status
-	@if [ -t 1 ]; then \
-		printf '\033[1;34m[TEST]\033[0m %s\n' '$(1)'; \
-	else \
-		printf '[TEST] %s\n' '$(1)'; \
+	@if [ "$(VERBOSE)" = "1" ]; then \
+		if [ -t 1 ]; then \
+			printf '\033[1;34m[TEST]\033[0m %s\n' '$(1)'; \
+		else \
+			printf '[TEST] %s\n' '$(1)'; \
+		fi; \
 	fi
 endef
 

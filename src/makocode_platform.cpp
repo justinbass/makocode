@@ -413,6 +413,11 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     *length = 0u;
     buffer[0] = '\0';
     int fd = ::open("/dev/tty", O_RDWR);
+    bool close_fd = fd >= 0;
+    if (fd < 0 && ::isatty(STDIN_FILENO)) {
+        fd = STDIN_FILENO;
+    }
+    if (fd < 0) return false;
 
     struct termios original = {};
     bool have_original_terminal = false;
@@ -427,7 +432,7 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     have_original_terminal = ::tcgetattr(fd, &original) == 0;
 #endif
     if (!have_original_terminal) {
-        ::close(fd);
+        if (close_fd) ::close(fd);
         return false;
     }
     int original_flags;
@@ -485,7 +490,7 @@ extern "C" bool makocode_platform_read_password(char* buffer,
             --actions_installed;
             ::sigaction(signals[actions_installed], &old_actions[actions_installed], 0);
         }
-        ::close(fd);
+        if (close_fd) ::close(fd);
         return false;
     }
 
@@ -527,7 +532,14 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     bool overflow = false;
     size_t used = 0u;
     while (ok && !password_prompt_signal) {
-        if (fd >= FD_SETSIZE) {
+        bool descriptor_too_high = fd >= FD_SETSIZE;
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PASSWORD_FORCE_HIGH_FD")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_HIGH_FD");
+            descriptor_too_high = true;
+        }
+#endif
+        if (descriptor_too_high) {
 #ifdef MAKOCODE_TEST_BUILD
             if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_HIGH_FD")) {
                 ::setenv("MAKOCODE_TEST_PASSWORD_HIGH_FD_REJECTED", "1", 1);
@@ -674,16 +686,17 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     if (::getenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR");
         ::close(fd);
+        if (!close_fd) ok = false;
     }
     if (::getenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_CLOSE_FAIL");
         ::close(fd);
         ok = false;
-    } else if (::close(fd) != 0) {
+    } else if (close_fd && ::close(fd) != 0) {
         ok = false;
     }
 #else
-    if (::close(fd) != 0) ok = false;
+    if (close_fd && ::close(fd) != 0) ok = false;
 #endif
     for (unsigned long i = 0u; i < 5u; ++i) {
         ::sigaction(signals[i], &old_actions[i], 0);

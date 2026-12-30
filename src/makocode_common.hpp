@@ -2385,6 +2385,7 @@ void console_write(int fd, const char* text);
 
 #ifdef MAKOCODE_TEST_BUILD
 extern thread_local bool makocode_test_quiet_stderr;
+extern thread_local bool makocode_test_quiet_stdout;
 #endif
 
 bool ensure_directory_tree(const char* path);
