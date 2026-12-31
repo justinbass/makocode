@@ -1632,19 +1632,6 @@ int command_encode(int arg_count, char** args) {
         console_line(2, "encode: canonical centered metadata layout does not fit page geometry");
         return 1;
     }
-    u64 overwritten_pixels = 0u;
-    for (usize i = 0u; i < canonical_mask.size; ++i) {
-        if (canonical_mask.data[i] == OVERWRITE_MASK_PIXEL) {
-            ++overwritten_pixels;
-        }
-    }
-    u64 data_pixels = (u64)width_pixels *
-                      (u64)estimate_footer_layout.data_height_pixels;
-    structural_erasure_fraction =
-        mapping_has_custom_palette(mapping) &&
-                !is_power_of_two_u32(mapping.custom_palette_count)
-            ? 0.0
-            : (double)overwritten_pixels / (double)data_pixels;
     if (ecc_mode != ECC_EXPLICIT_RATIO) {
         EccFillCandidate minimum_candidate;
         u32 candidate_parity_step = ecc_mode == ECC_FILL ? 2u : 4u;
@@ -1978,6 +1965,12 @@ int command_encode(int arg_count, char** args) {
         }
         usize original_bytes = frame_bits.size;
         usize target_bytes = (usize)target_bytes_u64;
+#ifdef MAKOCODE_TEST_BUILD
+        extern bool makocode_test_encode_force_frame_fill_allocation;
+        if (makocode_test_encode_force_frame_fill_allocation) {
+            frame_bits.release();
+        }
+#endif
         if (!frame_bits.ensure(target_bytes)) {
             console_line(2, "encode: failed to prepare random page filler");
             return 1;

@@ -114,6 +114,7 @@ uint64_t makocode_test_encode_fill_size_limit=UINT64_MAX;
 static unsigned long minify_4096_allocation_count=0;
 static bool record_platform_allocation_sizes=false;
 static std::vector<size_t> platform_allocation_sizes;
+static bool makocode_test_encode_force_frame_fill_allocation=false;
 static size_t platform_allocation_size_limit=0u;
 static unsigned long platform_allocation_limit_rejection_count=0ul;
 static unsigned long watch_platform_allocation_at=0;
@@ -3167,6 +3168,14 @@ static void interactive_password_case() {
     expect_success(high_fd, id + " high terminal descriptor");
     require(terminal_restored_after_high_fd,
             id + ": high terminal descriptor rejection did not restore the terminal");
+    bool terminal_restored_after_untracked_high_fd = false;
+    ProcessResult untracked_high_fd = run_cli_with_password_prompts(
+        work, {"password-high-fd-probe"}, {}, false,
+        &terminal_restored_after_untracked_high_fd, -1, -1, 0ul,
+        true, false, 0, false);
+    expect_success(untracked_high_fd, id + " untracked high terminal descriptor");
+    require(terminal_restored_after_untracked_high_fd,
+            id + ": untracked high descriptor rejection did not restore the terminal");
 
     bool terminal_restored_after_tracked_restore = false;
     ProcessResult tracked_restore = run_cli_with_password_prompts(
@@ -4069,6 +4078,52 @@ static void hidden_volumes_case(){
         if (std::string(reject.name).find("removed_") == 0u) {
             require(output.find("must-not-appear") == std::string::npos,
                     id + " printed a rejected password argument");
+        }
+        if (reject.name == "removed_hidden_password_argument_syntax") {
+            fs::path diagnostic_path = work / "direct_hidden_password_diagnostic.txt";
+            int saved_stderr = ::dup(STDERR_FILENO);
+            int diagnostic_fd = ::open(diagnostic_path.c_str(),
+                                       O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                    id + ": could not capture direct hidden-password diagnostic");
+            bool previous_quiet = makocode_test_quiet_stderr;
+            makocode_test_quiet_stderr = false;
+            require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect direct hidden-password diagnostic");
+            ::close(diagnostic_fd);
+            char hidden_password_argument[] = "--hidden-password=must-not-appear";
+            char* hidden_password_argv[] = {hidden_password_argument};
+            int direct_status = command_encode(1, hidden_password_argv);
+            ::fflush(stderr);
+            int restore_status = ::dup2(saved_stderr, STDERR_FILENO);
+            ::close(saved_stderr);
+            makocode_test_quiet_stderr = previous_quiet;
+            require(restore_status >= 0 && direct_status == 1 &&
+                        read_file(diagnostic_path).find(
+                            "encode: use --hidden-password-cli to provide a password argument") !=
+                            std::string::npos,
+                    id + ": direct hidden-password syntax was not rejected precisely");
+
+            saved_stderr = ::dup(STDERR_FILENO);
+            diagnostic_fd = ::open(diagnostic_path.c_str(),
+                                   O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(saved_stderr >= 0 && diagnostic_fd >= 0,
+                    id + ": could not capture ordinary encode option diagnostic");
+            makocode_test_quiet_stderr = false;
+            require(::dup2(diagnostic_fd, STDERR_FILENO) >= 0,
+                    id + ": could not redirect ordinary encode option diagnostic");
+            ::close(diagnostic_fd);
+            char ordinary_option[] = "--steganography";
+            char* ordinary_argv[] = {ordinary_option};
+            direct_status = command_encode(1, ordinary_argv);
+            ::fflush(stderr);
+            restore_status = ::dup2(saved_stderr, STDERR_FILENO);
+            ::close(saved_stderr);
+            makocode_test_quiet_stderr = previous_quiet;
+            require(restore_status >= 0 && direct_status == 1 &&
+                        read_file(diagnostic_path).find(
+                            "encode: unknown option: --steganography") != std::string::npos,
+                    id + ": ordinary encode option did not reach the unknown-option check");
         }
         require(matching_files(out,"",".ppm").empty(),id+" rejected encode emitted page "+reject.name);
     }
@@ -7831,7 +7886,7 @@ static std::vector<TestCase> build_cases() {
                      [](const fs::path&) {
         const std::string id = "1092_password_stdin_fallback_keeps_descriptor_open";
         const char expected[] = "stdin-fallback-secret";
-        const char response[] = "discard\x15stdin-fallback-secret\n";
+        const char response[] = "discard\x15x\x7fstdin-fallback-secret\n";
         int master = ::posix_openpt(O_RDWR | O_NOCTTY);
         require(master >= 0 && ::grantpt(master) == 0 && ::unlockpt(master) == 0,
                 id + ": unable to initialize stdin fallback PTY");
@@ -7844,11 +7899,58 @@ static std::vector<TestCase> build_cases() {
             ::close(master);
             throw Failure(id + ": unable to install stdin fallback PTY");
         }
+        struct termios stdin_settings;
+        require(::tcgetattr(slave, &stdin_settings) == 0,
+                id + ": unable to read stdin fallback PTY settings");
+        stdin_settings.c_cc[VERASE] = '\b';
+        require(::tcsetattr(slave, TCSANOW, &stdin_settings) == 0,
+                id + ": unable to configure stdin fallback erase key");
         ::close(slave);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_SIGACTION_FAIL_AT", "3", 1);
+        std::thread signal_failure_responder([&]() {
+            struct pollfd descriptor;
+            descriptor.fd = master;
+            descriptor.events = POLLIN;
+            descriptor.revents = 0;
+            int ready;
+            do {
+                ready = ::poll(&descriptor, 1u, 2000);
+            } while (ready < 0 && errno == EINTR);
+            if (ready <= 0) return;
+            char prompt[64];
+            if (::read(master, prompt, sizeof(prompt)) <= 0) return;
+            const char response[] = "signal-failure-secret\n";
+            size_t offset = 0u;
+            while (offset < sizeof(response) - 1u) {
+                ssize_t written = ::write(master, response + offset,
+                                          sizeof(response) - 1u - offset);
+                if (written > 0) offset += (size_t)written;
+                else if (written < 0 && errno == EINTR) continue;
+                else return;
+            }
+        });
+        char signal_failure_buffer[64] = {};
+        size_t signal_failure_length = 0u;
+        bool signal_failure_result = makocode_platform_read_password(
+            signal_failure_buffer, sizeof(signal_failure_buffer),
+            &signal_failure_length, "Password: ");
+        const char* signal_failure_fd_text =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int signal_failure_fd = signal_failure_fd_text
+                                    ? std::atoi(signal_failure_fd_text) : -1;
+        errno = 0;
+        int signal_failure_fd_flags = signal_failure_fd >= 0
+                                          ? ::fcntl(signal_failure_fd, F_GETFD) : -1;
+        bool signal_failure_fd_closed = signal_failure_fd_flags < 0 && errno == EBADF;
+        signal_failure_responder.join();
+        require(!signal_failure_result && signal_failure_fd_closed &&
+                    ::fcntl(STDIN_FILENO, F_GETFD) >= 0,
+                id + ": signal setup failure did not close its owned descriptor");
         std::atomic<unsigned int> responses_written{0u};
         std::thread responder([&]() {
             std::string output;
-            for (unsigned int prompt_number = 1u; prompt_number <= 4u; ++prompt_number) {
+            for (unsigned int prompt_number = 1u; prompt_number <= 8u; ++prompt_number) {
                 for (;;) {
                     unsigned int seen = 0u;
                     size_t search = 0u;
@@ -7886,22 +7988,93 @@ static std::vector<TestCase> build_cases() {
                 }
             }
         });
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_CALLED");
+        ::setenv("MAKOCODE_TEST_PASSWORD_TRACK_READ", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_NO_TERMINAL", "1", 1);
+        char no_terminal_buffer[sizeof(expected)] = "stale";
+        size_t no_terminal_length = sizeof(expected);
+        errno = 0;
+        bool no_terminal_result = makocode_platform_read_password(
+            no_terminal_buffer, sizeof(no_terminal_buffer), &no_terminal_length,
+            "Password: ");
+        int no_terminal_errno = errno;
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
         char stdin_buffer[sizeof(expected)] = {};
         size_t stdin_length = 0u;
         bool stdin_result = makocode_platform_read_password(
             stdin_buffer, sizeof(stdin_buffer), &stdin_length, "Password: ");
+        bool stdin_read_attempted =
+            ::getenv("MAKOCODE_TEST_PASSWORD_READ_CALLED") != nullptr;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TRACK_READ");
         int stdin_flags = ::fcntl(STDIN_FILENO, F_GETFD);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        char owned_source_fallback_buffer[sizeof(expected)] = {};
+        size_t owned_source_fallback_length = 0u;
+        bool owned_source_fallback_result = makocode_platform_read_password(
+            owned_source_fallback_buffer, sizeof(owned_source_fallback_buffer),
+            &owned_source_fallback_length, "Password: ");
+        const char* fallback_source_fd_text = ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int fallback_source_fd = fallback_source_fd_text
+                                     ? std::atoi(fallback_source_fd_text) : -1;
+        errno = 0;
+        int fallback_source_flags = fallback_source_fd >= 0
+                                        ? ::fcntl(fallback_source_fd, F_GETFD) : -1;
+        bool fallback_source_fd_closed = fallback_source_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        char owned_stdin_fallback_buffer[sizeof(expected)] = {};
+        size_t owned_stdin_fallback_length = 0u;
+        bool owned_stdin_fallback_result = makocode_platform_read_password(
+            owned_stdin_fallback_buffer, sizeof(owned_stdin_fallback_buffer),
+            &owned_stdin_fallback_length, "Password: ");
+        const char* owned_stdin_fallback_source_fd_text =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int owned_stdin_fallback_source_fd = owned_stdin_fallback_source_fd_text
+                                                 ? std::atoi(owned_stdin_fallback_source_fd_text)
+                                                 : -1;
+        errno = 0;
+        int owned_stdin_fallback_source_flags = owned_stdin_fallback_source_fd >= 0
+                                                    ? ::fcntl(owned_stdin_fallback_source_fd,
+                                                              F_GETFD)
+                                                    : -1;
+        bool owned_stdin_fallback_source_closed =
+            owned_stdin_fallback_source_flags < 0 && errno == EBADF;
+        int owned_stdin_fallback_flags = ::fcntl(STDIN_FILENO, F_GETFD);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
         char owned_buffer[sizeof(expected)] = {};
         size_t owned_length = 0u;
         bool owned_result = makocode_platform_read_password(
             owned_buffer, sizeof(owned_buffer), &owned_length, "Password: ");
+        const char* source_fd_text = ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int source_fd = source_fd_text ? std::atoi(source_fd_text) : -1;
+        errno = 0;
+        int source_flags = source_fd >= 0 ? ::fcntl(source_fd, F_GETFD) : -1;
+        bool source_fd_closed = source_flags < 0 && errno == EBADF;
         const char* owned_fd_text = ::getenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
         int owned_fd = owned_fd_text ? std::atoi(owned_fd_text) : -1;
         errno = 0;
         int owned_flags = owned_fd >= 0 ? ::fcntl(owned_fd, F_GETFD) : -1;
         bool owned_fd_closed = owned_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
+        char owned_stdin_buffer[sizeof(expected)] = {};
+        size_t owned_stdin_length = 0u;
+        bool owned_stdin_result = makocode_platform_read_password(
+            owned_stdin_buffer, sizeof(owned_stdin_buffer), &owned_stdin_length,
+            "Password: ");
+        const char* owned_stdin_source_fd_text =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int owned_stdin_source_fd = owned_stdin_source_fd_text
+                                        ? std::atoi(owned_stdin_source_fd_text) : -1;
+        errno = 0;
+        int owned_stdin_source_flags = owned_stdin_source_fd >= 0
+                                           ? ::fcntl(owned_stdin_source_fd, F_GETFD) : -1;
+        bool owned_stdin_source_closed = owned_stdin_source_flags < 0 && errno == EBADF;
+        int owned_stdin_flags = ::fcntl(STDIN_FILENO, F_GETFD);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1", 1);
         char forced_owned_buffer[sizeof(expected)] = {};
@@ -7916,6 +8089,51 @@ static std::vector<TestCase> build_cases() {
                                      ? ::fcntl(forced_owned_fd, F_GETFD)
                                      : -1;
         bool forced_owned_fd_closed = forced_owned_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "1", 1);
+        char tcgetattr_failure_buffer[sizeof(expected)] = {};
+        size_t tcgetattr_failure_length = 0u;
+        bool tcgetattr_failure_result = makocode_platform_read_password(
+            tcgetattr_failure_buffer, sizeof(tcgetattr_failure_buffer),
+            &tcgetattr_failure_length, "Password: ");
+        const char* tcgetattr_source_fd_text =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int tcgetattr_source_fd = tcgetattr_source_fd_text
+                                      ? std::atoi(tcgetattr_source_fd_text) : -1;
+        errno = 0;
+        int tcgetattr_source_flags = tcgetattr_source_fd >= 0
+                                         ? ::fcntl(tcgetattr_source_fd, F_GETFD) : -1;
+        bool tcgetattr_source_closed = tcgetattr_source_flags < 0 && errno == EBADF;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_CALLED");
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_RETRY_CALLED");
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_ERROR_INJECTED");
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_READ_ERROR", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_TRACK_READ", "1", 1);
+        char read_error_buffer[sizeof(expected)] = {};
+        size_t read_error_length = 0u;
+        bool read_error_result = makocode_platform_read_password(
+            read_error_buffer, sizeof(read_error_buffer), &read_error_length,
+            "Password: ");
+        bool read_error_injected =
+            ::getenv("MAKOCODE_TEST_PASSWORD_READ_ERROR_INJECTED") != nullptr;
+        bool read_error_attempted_read =
+            ::getenv("MAKOCODE_TEST_PASSWORD_READ_CALLED") != nullptr;
+        bool read_error_retried =
+            ::getenv("MAKOCODE_TEST_PASSWORD_READ_RETRY_CALLED") != nullptr;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TRACK_READ");
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED");
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FCNTL_SET_FAIL", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_TRACK_TCFLUSH", "1", 1);
+        char nonblocking_failure_buffer[sizeof(expected)] = {};
+        size_t nonblocking_failure_length = 0u;
+        bool nonblocking_failure_result = makocode_platform_read_password(
+            nonblocking_failure_buffer, sizeof(nonblocking_failure_buffer),
+            &nonblocking_failure_length, "Password: ");
+        bool nonblocking_failure_flushed =
+            ::getenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED") != nullptr;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TRACK_TCFLUSH");
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1", 1);
         char forced_close_buffer[sizeof(expected)] = {};
@@ -7932,22 +8150,52 @@ static std::vector<TestCase> build_cases() {
         ::close(master);
         ::unsetenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
         require(restore_stdin >= 0, id + ": unable to restore stdin");
-        require(responses_written.load() == 4u,
+        require(responses_written.load() == 8u,
                 id + ": PTY responder did not send all passwords");
         require(stdin_result && stdin_length == sizeof(expected) - 1u &&
                     ::memcmp(stdin_buffer, expected, sizeof(expected) - 1u) == 0 &&
-                    stdin_flags >= 0,
-                id + ": stdin fallback did not preserve its descriptor");
+                    stdin_flags >= 0 && stdin_read_attempted,
+                id + ": stdin fallback did not preserve its descriptor or read the password");
+        require(!no_terminal_result && no_terminal_length == 0u &&
+                    no_terminal_buffer[0] == '\0' && no_terminal_errno == E2BIG,
+                id + ": missing terminal was not rejected before termios access");
+        require(owned_source_fallback_result &&
+                    owned_source_fallback_length == sizeof(expected) - 1u &&
+                    ::memcmp(owned_source_fallback_buffer, expected,
+                             sizeof(expected) - 1u) == 0 &&
+                    fallback_source_fd_closed,
+                id + ": forced stdin fallback did not close its owned source descriptor");
+        require(owned_stdin_fallback_result &&
+                    owned_stdin_fallback_length == sizeof(expected) - 1u &&
+                    ::memcmp(owned_stdin_fallback_buffer, expected,
+                             sizeof(expected) - 1u) == 0 &&
+                    owned_stdin_fallback_source_closed &&
+                    owned_stdin_fallback_flags >= 0,
+                id + ": stdin fallback closed an owned stdin descriptor");
         require(owned_result && owned_length == sizeof(expected) - 1u &&
                     ::memcmp(owned_buffer, expected, sizeof(expected) - 1u) == 0 &&
-                    owned_fd_closed,
-                id + ": owned terminal descriptor was not closed");
+                    source_fd_closed && owned_fd_closed,
+                id + ": replacing the owned terminal descriptor did not close both descriptors");
+        require(owned_stdin_result && owned_stdin_length == sizeof(expected) - 1u &&
+                    ::memcmp(owned_stdin_buffer, expected, sizeof(expected) - 1u) == 0 &&
+                    owned_stdin_source_closed &&
+                    owned_stdin_flags >= 0,
+                id + ": replacing an owned stdin descriptor closed stdin");
         require(forced_owned_result && forced_owned_length == sizeof(expected) - 1u &&
                     ::memcmp(forced_owned_buffer, expected, sizeof(expected) - 1u) == 0 &&
                     forced_owned_fd_closed,
                 id + ": owned descriptor close hook changed success or leaked the descriptor");
+        require(!tcgetattr_failure_result && tcgetattr_failure_length == 0u &&
+                    tcgetattr_source_closed,
+                id + ": failed terminal setup did not close its owned source descriptor");
+        require(read_error_injected && !read_error_result && read_error_length == 0u &&
+                    !read_error_attempted_read && !read_error_retried,
+                id + ": a non-retryable terminal read error was retried");
         require(!forced_close_result && forced_close_length == 0u && forced_stdin_closed,
                 id + ": forced stdin close was not rejected");
+        require(!nonblocking_failure_result && nonblocking_failure_length == 0u &&
+                    !nonblocking_failure_flushed,
+                id + ": failed nonblocking setup still flushed terminal input");
     }});
     cases.push_back({"1093_password_signal_after_select_interruption",
                      "Password input aborts when interrupted by a signal",
@@ -28789,6 +29037,7 @@ static std::vector<TestCase> build_cases() {
                          platform_allocation_sizes.clear();
                          minify_allocation_count = 0ul;
                          minify_allocation_failure_at = 0ul;
+                         makocode_test_encode_force_frame_fill_allocation = true;
                          record_platform_allocation_sizes = true;
                          fflush(stdout);
                          int saved_stdout = dup(STDOUT_FILENO);
@@ -28807,6 +29056,7 @@ static std::vector<TestCase> build_cases() {
                                  id + ": encoder allocations were not recorded");
 
                          bool filler_allocation_failure_reported = false;
+                         bool filler_buffer_allocation_failure_reported = false;
                          usize candidate_count = 0u;
                          for (usize allocation_index = 0u;
                               allocation_index < platform_allocation_sizes.size();
@@ -28846,12 +29096,21 @@ static std::vector<TestCase> build_cases() {
                                  failed_size ==
                                      platform_allocation_sizes[allocation_index] &&
                                  diagnostic.find(
+                                     "encode: failed to prepare random page filler") !=
+                                     std::string::npos) {
+                                 filler_buffer_allocation_failure_reported = true;
+                             }
+                             if (failed_status == 1 && failed_size != 0ul &&
+                                 failed_size ==
+                                     platform_allocation_sizes[allocation_index] &&
+                                 diagnostic.find(
                                      "encode: failed to generate random page filler") !=
                                      std::string::npos) {
                                  filler_allocation_failure_reported = true;
                                  break;
                              }
                          }
+                         makocode_test_encode_force_frame_fill_allocation = false;
                          minify_allocation_failure_at = 0ul;
                          record_platform_allocation_sizes = false;
                          fflush(stdout);
@@ -28860,9 +29119,11 @@ static std::vector<TestCase> build_cases() {
                          require(stdout_restore_status >= 0,
                                  id + ": could not restore encoder output");
                          require(candidate_count > 0u,
-                                 id + ": 64 KiB encoder allocation was not recorded");
+                                 id + ": page filler allocation was not recorded");
                          require(filler_allocation_failure_reported,
                                  id + ": random page filler allocation failure was not reported");
+                         require(filler_buffer_allocation_failure_reported,
+                                 id + ": page filler buffer allocation failure was not reported");
                      }});
     cases.push_back({"0541_encode_rejects_overlay_page_beyond_output",
                      "Encoding rejects overlay page numbers beyond the output page count",
@@ -32207,8 +32468,10 @@ int main(int argc, char** argv) {
                 buffer, sizeof(buffer), &length, "Password: ");
             bool rejected_high_descriptor =
                 ::getenv("MAKOCODE_TEST_PASSWORD_HIGH_FD_REJECTED") != nullptr;
+            bool tracking_requested =
+                ::getenv("MAKOCODE_TEST_PASSWORD_TRACK_HIGH_FD") != nullptr;
             for (int descriptor : descriptors) ::close(descriptor);
-            return !result && rejected_high_descriptor && length == 0u &&
+            return !result && rejected_high_descriptor == tracking_requested && length == 0u &&
                            buffer[0] == '\0'
                        ? 0
                        : 1;
