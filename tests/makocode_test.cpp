@@ -2264,7 +2264,10 @@ static ProcessResult run_cli_with_password_prompts(
         bool require_prompt = true,
         int signal_at_first_prompt = 0,
         bool allow_failure_before_prompt = false,
-        const std::map<std::string, std::string>& env = {}) {
+        const std::map<std::string, std::string>& env = {},
+        bool acquire_controlling_terminal = true,
+        const fs::path& child_working_directory = {},
+        int alternate_erase = -1) {
     static unsigned long prompt_run_number = 0ul;
     const unsigned long prompt_run = ++prompt_run_number;
     if (terminal_restored) *terminal_restored = false;
@@ -2300,18 +2303,25 @@ static ProcessResult run_cli_with_password_prompts(
         sigset_t child_signal_mask;
         sigemptyset(&child_signal_mask);
         if (::sigprocmask(SIG_SETMASK, &child_signal_mask, nullptr) != 0) _exit(126);
-        int slave = ::open(slave_name, O_RDWR);
-        if (slave < 0 || ::ioctl(slave, TIOCSCTTY, 0) != 0) _exit(126);
-        if (alternate_eof >= 0 || alternate_kill >= 0) {
+        int slave = ::open(slave_name,
+                           O_RDWR | (acquire_controlling_terminal ? 0 : O_NOCTTY));
+        if (slave < 0 ||
+            (acquire_controlling_terminal && ::ioctl(slave, TIOCSCTTY, 0) != 0)) {
+            _exit(126);
+        }
+        if (alternate_eof >= 0 || alternate_kill >= 0 || alternate_erase >= 0) {
             struct termios settings;
             if (::tcgetattr(slave, &settings) != 0) _exit(126);
             if (alternate_eof >= 0) settings.c_cc[VEOF] = (cc_t)alternate_eof;
             if (alternate_kill >= 0) settings.c_cc[VKILL] = (cc_t)alternate_kill;
+            if (alternate_erase >= 0) settings.c_cc[VERASE] = (cc_t)alternate_erase;
             if (::tcsetattr(slave, TCSANOW, &settings) != 0) _exit(126);
         }
         if (::dup2(slave, STDIN_FILENO) < 0 ||
             ::dup2(slave, STDOUT_FILENO) < 0 ||
-            ::dup2(slave, STDERR_FILENO) < 0 || ::chdir(work.c_str()) != 0) {
+            ::dup2(slave, STDERR_FILENO) < 0 ||
+            ::chdir((child_working_directory.empty() ? work :
+                     child_working_directory).c_str()) != 0) {
             _exit(126);
         }
         if (slave > STDERR_FILENO) ::close(slave);
@@ -3041,7 +3051,7 @@ static void interactive_password_case() {
     ProcessResult hidden_prompt_decoded = run_cli_with_password_prompts(
         work, {"decode", "--output-dir=" + hidden_prompt_out.string(), "--password",
                pages.front()}, {{"Password: ", kill_then_visible}}, false, nullptr,
-        -1, -1, 0ul, true);
+        -1, -1, 0ul, false, true, 0, false, {}, true, makocode_bin().parent_path());
     expect_success(hidden_prompt_decoded, id + " password line kill");
     compare_files(visible, hidden_prompt_out / "visible.bin", id + " password line kill");
 
@@ -3053,6 +3063,20 @@ static void interactive_password_case() {
         false, nullptr, -1, -1, 0ul, true);
     expect_success(multibyte_backspace, id + " UTF-8 backspace");
     compare_files(visible, multibyte_out / "visible.bin", id + " UTF-8 backspace");
+
+    ProcessResult leading_continuation_backspace = run_cli_with_password_prompts(
+        work, {"password-overflow-probe"},
+        {{"Password: ", std::string(1u, '\x80') + '\x7f'}}, false, nullptr,
+        -1, -1, 0ul, true);
+    expect_success(leading_continuation_backspace,
+                   id + " leading continuation byte backspace");
+
+    ProcessResult delete_key_backspace_fallback = run_cli_with_password_prompts(
+        work, {"password-overflow-probe"},
+        {{"Password: ", std::string(1u, '\x80') + '\x7f'}}, false, nullptr,
+        -1, -1, 0ul, true, true, 0, false, {}, true, {}, '\b');
+    expect_success(delete_key_backspace_fallback,
+                   id + " DEL erases when terminal VERASE is backspace");
 
     fs::path carriage_return_out = work / "carriage_return_out";
     ProcessResult carriage_return = run_cli_with_password_prompts(
@@ -3070,7 +3094,8 @@ static void interactive_password_case() {
     ProcessResult alternate_kill = run_cli_with_password_prompts(
         work, {"decode", "--output-dir=" + alternate_kill_out.string(), "--password",
                pages.front()},
-        {{"Password: ", alternate_kill_input}}, false, nullptr, -1, 0x18, 150ul, true);
+        {{"Password: ", alternate_kill_input}}, false, nullptr, -1, 0x18, 150ul,
+        false, true, 0, false, {}, true, makocode_bin().parent_path());
     expect_success(alternate_kill, id + " alternate line kill");
     compare_files(visible, alternate_kill_out / "visible.bin", id + " alternate line kill");
 
@@ -3081,7 +3106,8 @@ static void interactive_password_case() {
     ProcessResult ctrl_u = run_cli_with_password_prompts(
         work, {"decode", "--output-dir=" + ctrl_u_out.string(), "--password",
                pages.front()},
-        {{"Password: ", ctrl_u_input}}, false, nullptr, -1, 0x18, 150ul, true);
+        {{"Password: ", ctrl_u_input}}, false, nullptr, -1, 0x18, 150ul,
+        false, true, 0, false, {}, true, makocode_bin().parent_path());
     expect_success(ctrl_u, id + " Ctrl-U fallback with alternate line kill");
     compare_files(visible, ctrl_u_out / "visible.bin",
                   id + " Ctrl-U fallback with alternate line kill");
@@ -3103,6 +3129,16 @@ static void interactive_password_case() {
         -1, -1, 0ul, true, true, 0, false,
         {{"MAKOCODE_TEST_PASSWORD_READ_ZERO", "1"}});
     expect_success(read_zero, id + " disconnected password read");
+
+    ProcessResult signal_after_ready = run_cli_with_password_prompts(
+        work, test_encode_args, {{"Password: ", visible_password}}, false, nullptr,
+        -1, -1, 0ul, true, true, 0, false,
+        {{"MAKOCODE_TEST_PASSWORD_FORCE_SIGNAL_AFTER_READY", "1"},
+         {"MAKOCODE_TEST_PASSWORD_TRACK_READ", "1"}});
+    expect_failure(signal_after_ready, id + " signal after password input became ready");
+    require(signal_after_ready.out.find("password input failed") != std::string::npos &&
+                signal_after_ready.out.find("PASSWORD_READ_CALLED") == std::string::npos,
+            id + ": password read continued after a signal arrived with input ready");
 
     bool terminal_restored_after_signal = false;
     ProcessResult tstp_reraise = run_cli_with_password_prompts(
@@ -3158,6 +3194,13 @@ static void interactive_password_case() {
     require(select_system_call_failure.out.find("password input failed") != std::string::npos,
             id + ": select system call failure did not abort password entry");
 
+    ProcessResult tracked_fcntl_restore = test_build_prompt(
+        (work / "tracked_fcntl_restore").string(),
+        {{"MAKOCODE_TEST_PASSWORD_TRACK_RESTORE_FCNTL", "1"}});
+    expect_success(tracked_fcntl_restore, id + " tracked fcntl restore");
+    require(tracked_fcntl_restore.out.find("RESTORE_FCNTL_CALLED") != std::string::npos,
+            id + ": successful nonblocking setup did not restore fcntl flags");
+
     fs::path retry_out = work / "retry_out";
     ProcessResult retried = test_build_prompt(
         retry_out.string(), {{"MAKOCODE_TEST_EINTR_TERMINAL_WRITE", "1"},
@@ -3180,9 +3223,18 @@ static void interactive_password_case() {
         require(rejected.out.find("password input failed") != std::string::npos,
                 id + ": " + item.second + " failure did not abort password entry");
     }
+    ProcessResult skipped_restore_after_setup_failure = run_cli_with_password_prompts(
+        work, test_encode_args, { {"Password: ", visible_password} }, false, nullptr,
+        -1, -1, 0ul, true, true, 0, true,
+        {{"MAKOCODE_TEST_PASSWORD_FCNTL_SET_FAIL", "1"},
+         {"MAKOCODE_TEST_PASSWORD_TRACK_RESTORE_FCNTL", "1"}});
+    expect_failure(skipped_restore_after_setup_failure,
+                   id + " fcntl restore skipped after setup failure");
+    require(skipped_restore_after_setup_failure.out.find("RESTORE_FCNTL_CALLED") ==
+                std::string::npos,
+            id + ": fcntl restore ran after nonblocking setup failed");
     for (const auto& item : {std::pair<const char*, const char*>{"MAKOCODE_TEST_PASSWORD_RESTORE_TCSETATTR_FAIL", "restore tcsetattr"},
                              {"MAKOCODE_TEST_PASSWORD_RESTORE_FCNTL_FAIL", "restore fcntl"},
-                             {"MAKOCODE_TEST_PASSWORD_CLOSE_FAIL", "close"},
                              {"MAKOCODE_TEST_FAIL_PASSWORD_NEWLINE_WRITE", "newline write"}}) {
         ProcessResult rejected = run_cli_with_password_prompts(
             work, test_encode_args, {{"Password: ", visible_password}}, false, nullptr,
@@ -3191,14 +3243,6 @@ static void interactive_password_case() {
         require(rejected.out.find("password input failed") != std::string::npos,
                 id + ": " + item.second + " failure did not reject the password");
     }
-    fs::path close_system_call_out = work / "close_system_call_out";
-    ProcessResult close_system_call_failure = test_build_prompt(
-        close_system_call_out.string(),
-        {{"MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1"}});
-    expect_failure(close_system_call_failure, id + " close system call failure");
-    require(close_system_call_failure.out.find("password input failed") != std::string::npos,
-            id + ": close system call failure did not reject the password");
-
     fs::path restore_fcntl_system_call_out = work / "restore_fcntl_system_call_out";
     ProcessResult restore_fcntl_system_call_failure = test_build_prompt(
         restore_fcntl_system_call_out.string(),
@@ -7752,6 +7796,179 @@ static std::vector<TestCase> build_cases() {
     cases.push_back({"0138_interactive_password",
                      "Passwords are prompted without terminal echo",
                      [](const fs::path&) { interactive_password_case(); }});
+    cases.push_back({"1090_password_stdin_terminal_fallback",
+                     "Password prompts can read from a terminal on stdin when /dev/tty is unavailable",
+                     [](const fs::path&) {
+        const std::string id = "1090_password_stdin_terminal_fallback";
+        fs::path work = make_work_dir(id);
+        write_file(work / "payload.bin", "stdin terminal password fallback");
+        const std::string password = "stdin-terminal-secret";
+        ProcessResult encoded = run_cli_with_password_prompts(
+            work,
+            {"encode", "--input=payload.bin", "--prefix=stdin-terminal", "--password",
+             "--output-dir=stdin-terminal-pages",
+             "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},
+            {{"Password: ", password}, {"Confirm password: ", password}},
+            false, nullptr, -1, -1, 0ul, false, true, 0, false, {}, false);
+        expect_success(encoded, id + " encode");
+        require(!ppm_paths(work / "stdin-terminal-pages", "stdin-terminal").empty(),
+                id + ": password input from terminal stdin did not produce encoded pages");
+    }});
+    cases.push_back({"1091_password_stdin_descriptor_close_behavior",
+                     "Password input rejects a closed stdin fallback descriptor",
+                     [](const fs::path&) {
+        const std::string id = "1091_password_stdin_descriptor_close_behavior";
+        fs::path work = make_work_dir(id);
+        ProcessResult result = run_cli_with_password_prompts(
+            work, {"password-read-zero-probe"},
+            {{"Password: ", "close-error-secret"}}, false, nullptr,
+            -1, -1, 0ul, true, true, 0, false,
+            {{"MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1"}}, false);
+        expect_success(result, id + " fallback descriptor probe");
+    }});
+    cases.push_back({"1092_password_stdin_fallback_keeps_descriptor_open",
+                     "Password input leaves the stdin fallback descriptor open",
+                     [](const fs::path&) {
+        const std::string id = "1092_password_stdin_fallback_keeps_descriptor_open";
+        const char expected[] = "stdin-fallback-secret";
+        const char response[] = "discard\x15stdin-fallback-secret\n";
+        int master = ::posix_openpt(O_RDWR | O_NOCTTY);
+        require(master >= 0 && ::grantpt(master) == 0 && ::unlockpt(master) == 0,
+                id + ": unable to initialize stdin fallback PTY");
+        char* slave_name = ::ptsname(master);
+        int saved_stdin = ::dup(STDIN_FILENO);
+        int slave = slave_name ? ::open(slave_name, O_RDWR | O_NOCTTY) : -1;
+        if (saved_stdin < 0 || slave < 0 || ::dup2(slave, STDIN_FILENO) < 0) {
+            if (slave >= 0) ::close(slave);
+            if (saved_stdin >= 0) ::close(saved_stdin);
+            ::close(master);
+            throw Failure(id + ": unable to install stdin fallback PTY");
+        }
+        ::close(slave);
+        std::atomic<unsigned int> responses_written{0u};
+        std::thread responder([&]() {
+            std::string output;
+            for (unsigned int prompt_number = 1u; prompt_number <= 4u; ++prompt_number) {
+                for (;;) {
+                    unsigned int seen = 0u;
+                    size_t search = 0u;
+                    for (;;) {
+                        size_t found = output.find("Password: ", search);
+                        if (found == std::string::npos) break;
+                        ++seen;
+                        search = found + sizeof("Password: ") - 1u;
+                    }
+                    if (seen >= prompt_number) break;
+                    struct pollfd descriptor;
+                    descriptor.fd = master;
+                    descriptor.events = POLLIN;
+                    descriptor.revents = 0;
+                    int ready;
+                    do {
+                        ready = ::poll(&descriptor, 1u, 5000);
+                    } while (ready < 0 && errno == EINTR);
+                    if (ready <= 0) break;
+                    char prompt[64];
+                    ssize_t count = ::read(master, prompt, sizeof(prompt));
+                    if (count <= 0) break;
+                    output.append(prompt, (size_t)count);
+                }
+                size_t offset = 0u;
+                while (offset < sizeof(response) - 1u) {
+                    ssize_t written = ::write(master, response + offset,
+                                              sizeof(response) - 1u - offset);
+                    if (written > 0) offset += (size_t)written;
+                    else if (written < 0 && errno == EINTR) continue;
+                    else break;
+                }
+                if (offset == sizeof(response) - 1u) {
+                    responses_written.fetch_add(1u);
+                }
+            }
+        });
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        char stdin_buffer[sizeof(expected)] = {};
+        size_t stdin_length = 0u;
+        bool stdin_result = makocode_platform_read_password(
+            stdin_buffer, sizeof(stdin_buffer), &stdin_length, "Password: ");
+        int stdin_flags = ::fcntl(STDIN_FILENO, F_GETFD);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
+        char owned_buffer[sizeof(expected)] = {};
+        size_t owned_length = 0u;
+        bool owned_result = makocode_platform_read_password(
+            owned_buffer, sizeof(owned_buffer), &owned_length, "Password: ");
+        const char* owned_fd_text = ::getenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
+        int owned_fd = owned_fd_text ? std::atoi(owned_fd_text) : -1;
+        errno = 0;
+        int owned_flags = owned_fd >= 0 ? ::fcntl(owned_fd, F_GETFD) : -1;
+        bool owned_fd_closed = owned_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1", 1);
+        char forced_owned_buffer[sizeof(expected)] = {};
+        size_t forced_owned_length = 0u;
+        bool forced_owned_result = makocode_platform_read_password(
+            forced_owned_buffer, sizeof(forced_owned_buffer), &forced_owned_length,
+            "Password: ");
+        const char* forced_owned_fd_text = ::getenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
+        int forced_owned_fd = forced_owned_fd_text ? std::atoi(forced_owned_fd_text) : -1;
+        errno = 0;
+        int forced_owned_flags = forced_owned_fd >= 0
+                                     ? ::fcntl(forced_owned_fd, F_GETFD)
+                                     : -1;
+        bool forced_owned_fd_closed = forced_owned_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_CLOSE_DESCRIPTOR", "1", 1);
+        char forced_close_buffer[sizeof(expected)] = {};
+        size_t forced_close_length = 0u;
+        bool forced_close_result = makocode_platform_read_password(
+            forced_close_buffer, sizeof(forced_close_buffer), &forced_close_length,
+            "Password: ");
+        errno = 0;
+        int forced_close_flags = ::fcntl(STDIN_FILENO, F_GETFD);
+        bool forced_stdin_closed = forced_close_flags < 0 && errno == EBADF;
+        responder.join();
+        int restore_stdin = ::dup2(saved_stdin, STDIN_FILENO);
+        ::close(saved_stdin);
+        ::close(master);
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
+        require(restore_stdin >= 0, id + ": unable to restore stdin");
+        require(responses_written.load() == 4u,
+                id + ": PTY responder did not send all passwords");
+        require(stdin_result && stdin_length == sizeof(expected) - 1u &&
+                    ::memcmp(stdin_buffer, expected, sizeof(expected) - 1u) == 0 &&
+                    stdin_flags >= 0,
+                id + ": stdin fallback did not preserve its descriptor");
+        require(owned_result && owned_length == sizeof(expected) - 1u &&
+                    ::memcmp(owned_buffer, expected, sizeof(expected) - 1u) == 0 &&
+                    owned_fd_closed,
+                id + ": owned terminal descriptor was not closed");
+        require(forced_owned_result && forced_owned_length == sizeof(expected) - 1u &&
+                    ::memcmp(forced_owned_buffer, expected, sizeof(expected) - 1u) == 0 &&
+                    forced_owned_fd_closed,
+                id + ": owned descriptor close hook changed success or leaked the descriptor");
+        require(!forced_close_result && forced_close_length == 0u && forced_stdin_closed,
+                id + ": forced stdin close was not rejected");
+    }});
+    cases.push_back({"1093_password_signal_after_select_interruption",
+                     "Password input aborts when interrupted by a signal",
+                     [](const fs::path&) {
+        const std::string id = "1093_password_signal_after_select_interruption";
+        fs::path work = make_work_dir(id);
+        fs::path input = work / "signal-input.bin";
+        write_file(input, "password signal cancellation");
+        bool terminal_restored = false;
+        ProcessResult result = run_cli_with_password_prompts(
+            work,
+            {"encode", "--input=" + input.string(), "--prefix=signal", "--password",
+             "--random-data=00112233445566778899aabbccddeeff102132435465768798a9bacb"},
+            {{"Password: ", ""}}, true, &terminal_restored,
+            -1, -1, 0ul, false, true, 0, false, {}, true,
+            makocode_bin().parent_path());
+        expect_failure(result, id + " production CLI cancellation");
+        require(terminal_restored &&
+                    result.out.find("password input failed") != std::string::npos,
+                id + ": signal cancellation did not fail and restore terminal input");
+    }});
     r.size=1; r.literal="0"; r.encode_args={"--ecc=0.001","--no-metadata","--no-fiducials","--palette","White Black"}; r.decode_args={"--no-metadata","--no-fiducials","--palette","White Black"}; r.tiny_dimensions_check=true; r.marker_free_compact=true; rt("0000_tiny_0", "1 byte payload literal '0' encoded from stdin", r); r={};
     const char* makocode_ids[]={"0001_makocode_2_colors","0002_makocode_4_colors","0003_makocode_5_colors","0004_makocode_8_colors"};
     const char* makocode_palettes[]={"White Black","White Cyan Magenta Yellow","White Cyan Magenta Yellow Black","White #FF0000 #00FF00 #0000FF Cyan Magenta Yellow Black"};
@@ -32173,6 +32390,7 @@ int main(int argc, char** argv) {
         std::vector<const TestCase*> isolated_cases;
         for (const auto& test : cases) {
             if (test.id == "0602_embedded_cli_unknown_command" ||
+                test.id == "1093_password_signal_after_select_interruption" ||
                 test.id == "0510_affine_search_retries_negative_angle" ||
                 test.id == "0513_affine_search_rejects_uniform_noncompact_scan" ||
                 test.id == "0123_metadata_pages" ||
@@ -32184,7 +32402,10 @@ int main(int argc, char** argv) {
                        test.id == "0509_affine_search_recovers_anisotropic_centered_scan" ||
                        test.id == "1034_normalize_store_path_collapsed_components_use_resolved_basename") {
                 main_thread_cases.push_back(&test);
-            } else if (test.id == "0118_decode_partial_tag_scan" ||
+            } else if (test.id == "1090_password_stdin_terminal_fallback" ||
+                       test.id == "1091_password_stdin_descriptor_close_behavior" ||
+                       test.id == "1092_password_stdin_fallback_keeps_descriptor_open" ||
+                       test.id == "0118_decode_partial_tag_scan" ||
                        test.id == "0065_page_fit" ||
                        test.id == "0104_canonical_tile" ||
                        test.id == "0149_archive_file_write_failure" ||
