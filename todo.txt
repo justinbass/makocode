@@ -44,8 +44,10 @@ Prompts:
     - DO NOT Remove any features, keep parity.
   - Deep dive into the code. Use a checklist to scan each source code file, each function in each file, make any improvements as you see fit. When complete list them to me in terse summary form. If you cannot think of any improvements, tell me the code is totally flawless and has literally none of these issues. Use an adversary agent to be skeptical of that claim.
 - Coverage
-  - Spin off 10 subagents, one at a time. Each subagent will:
-
-    run 'make clean ; make -j4 coverage' and inspect the very last uncovered branch. It then attempts to write an E2E/unit test for that branch - however, the test must mutate the change (e.g. test passes with branch included, fails with branch removed). If the subagent cannot get a mutation test working that makes sense, it must remove the branch. If the test generally isn't needed, the branch must be removed. The subagent must be decisive, it will remove the branch if there is any ambiguity.
-
-    At the end, the top-level agent will report the final code/function/branch coverage before and after the changes were made. We expect that the coverage has improved by 10 branches, with some combination of add/remove between them.
+  run 'make clean ; make -j4 coverage' and note the very last 100 uncovered branches (sorted by alphabetical filename and then line number).
+  
+  Then spin off 100 subagents, one at a time. They must be GPT-6 Luna low. Each subagent will:
+  
+  Inspect the uncovered branch in reverse order (thus, as code changes are made by previous subagents, the line numbers won't be altered along the way). The subagent then attempts to write an E2E/unit test for that branch - however, the test must mutate the change (e.g. test passes with branch included, fails with branch removed). If the subagent cannot get a mutation test working that makes sense, it must remove the branch. If the test generally isn't needed, the branch must be removed. The subagent must be decisive, it will remove the branch if there is any ambiguity.
+  
+  At the end, the top-level agent will report the final code/function/branch coverage before and after the changes were made. We expect that the coverage has improved by 100 branches, with some combination of add/remove between them.

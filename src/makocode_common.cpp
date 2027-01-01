@@ -1490,7 +1490,7 @@ thread_local bool makocode_test_quiet_stderr = false;
 thread_local bool makocode_test_quiet_stdout = false;
 #endif
 
-void console_write(int fd, const char* text) {
+void console_write(int fd, const char* text) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
     if (fd == 2 && makocode_test_quiet_stderr) return;
     if (fd == 1 && makocode_test_quiet_stdout) return;
@@ -1499,7 +1499,7 @@ void console_write(int fd, const char* text) {
     makocode_platform_write(fd, text, len);
 }
 
-void console_line(int fd, const char* text) {
+void console_line(int fd, const char* text) noexcept {
     console_write(fd, text);
     console_write(fd, "\n");
 }
@@ -13374,7 +13374,7 @@ bool write_all_fd(int fd, const u8* data, usize length) {
     return true;
 }
 
-bool write_bytes_to_file(const char* path, const u8* data, usize length) {
+bool write_bytes_to_file(const char* path, const u8* data, usize length) noexcept {
     int fd = makocode_platform_create_file(path, 0600);
     if (fd < 0) {
         return false;

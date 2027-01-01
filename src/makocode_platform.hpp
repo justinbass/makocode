@@ -34,13 +34,13 @@ struct MakoPlatformDirectoryEntry {
 extern "C" {
 void* makocode_platform_malloc(size_t size);
 void* makocode_platform_realloc(void* ptr, size_t size);
-void makocode_platform_free(void* ptr);
+void makocode_platform_free(void* ptr) noexcept;
 ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count);
-ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count);
+ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count) noexcept;
 int makocode_platform_open(const char* path, int flags, ...);
-int makocode_platform_create_file(const char* path, int mode);
+int makocode_platform_create_file(const char* path, int mode) noexcept;
 int makocode_platform_close(int fd);
-int makocode_platform_unlink(const char* path);
+int makocode_platform_unlink(const char* path) noexcept;
 int makocode_platform_stat(const char* path, MakoPlatformFileInfo* info);
 // Returns 1 for a symlink, 0 for another existing path, -1 if missing, -2 on error.
 int makocode_platform_is_symlink(const char* path);
@@ -51,7 +51,7 @@ int makocode_platform_read_directory(MakoPlatformDirectory* directory,
 void makocode_platform_close_directory(MakoPlatformDirectory* directory);
 char* makocode_platform_realpath(const char* path);
 const char* makocode_platform_getenv(const char* name);
-int makocode_platform_snprintf(char* buffer, size_t size, const char* format, ...);
+int makocode_platform_snprintf(char* buffer, size_t size, const char* format, ...) noexcept;
 bool makocode_platform_utc_timestamp(char* buffer, size_t capacity);
 bool makocode_platform_local_timestamp(char* buffer, size_t capacity);
 bool makocode_platform_secure_random(void* buffer, size_t size);

@@ -90,7 +90,7 @@ extern "C" void* makocode_platform_realloc(void* ptr, size_t size) {
     return ::realloc(ptr, size);
 }
 
-extern "C" void makocode_platform_free(void* ptr) {
+extern "C" void makocode_platform_free(void* ptr) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
     makocode_test_free(ptr);
 #else
@@ -123,7 +123,7 @@ extern "C" ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count) 
     return (ptrdiff_t)result;
 }
 
-extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count) {
+extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
     if (fd > STDERR_FILENO && ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE")) {
         errno = ENOSPC;
@@ -194,7 +194,7 @@ extern "C" int makocode_platform_open(const char* path, int flags, ...) {
     return ::open(path, native_flags);
 }
 
-extern "C" int makocode_platform_create_file(const char* path, int mode) {
+extern "C" int makocode_platform_create_file(const char* path, int mode) noexcept {
     return ::creat(path, (mode_t)mode);
 }
 
@@ -211,7 +211,7 @@ extern "C" int makocode_platform_close(int fd) {
         static unsigned long close_count = 0ul;
         ++close_count;
         unsigned long requested_close = ::strtoul(fail_close_at, nullptr, 10);
-        if (requested_close && close_count == requested_close) {
+        if (close_count == requested_close) {
             ::close(fd);
             errno = EIO;
             return -1;
@@ -221,7 +221,16 @@ extern "C" int makocode_platform_close(int fd) {
     return ::close(fd);
 }
 
-extern "C" int makocode_platform_unlink(const char* path) {
+extern "C" int makocode_platform_unlink(const char* path) noexcept {
+#ifdef MAKOCODE_TEST_BUILD
+    const char* track_unlink = ::getenv("MAKOCODE_TEST_UNLINK_TRACK_FILE");
+    if (track_unlink && *track_unlink) {
+        int tracked = ::open(track_unlink, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (tracked >= 0) {
+            (void)::close(tracked);
+        }
+    }
+#endif
     return ::unlink(path);
 }
 
@@ -329,7 +338,7 @@ extern "C" const char* makocode_platform_getenv(const char* name) {
 extern "C" int makocode_platform_snprintf(char* buffer,
                                              size_t size,
                                              const char* format,
-                                             ...) {
+                                             ...) noexcept {
     va_list args;
     va_start(args, format);
     int result = ::vsnprintf(buffer, size, format, args);
@@ -404,9 +413,7 @@ extern "C" bool makocode_platform_read_password(char* buffer,
                                                  const char* prompt) {
     if (!buffer || capacity < 2u || !length || !prompt) {
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_INVALID_ARGUMENT")) {
-            ::setenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED", "1", 1);
-        }
+        ::setenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED", "1", 1);
 #endif
         return false;
     }
@@ -420,15 +427,37 @@ extern "C" bool makocode_platform_read_password(char* buffer,
         errno = E2BIG;
     }
 #endif
-    int fd = force_no_terminal ? -1 : ::open("/dev/tty", O_RDWR);
+    int fd;
+#ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL");
+        errno = ENXIO;
+        fd = -1;
+    } else
+#endif
+    {
+        fd = force_no_terminal ? -1 : ::open("/dev/tty", O_RDWR);
+    }
     bool close_fd = fd >= 0;
     if (fd < 0 && !force_no_terminal && ::isatty(STDIN_FILENO)) {
         fd = STDIN_FILENO;
     }
 #ifdef MAKOCODE_TEST_BUILD
+    if (::getenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_SOURCE_BEFORE_FORCE_STDIN")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_SOURCE_BEFORE_FORCE_STDIN");
+        fd = STDIN_FILENO;
+        close_fd = true;
+    }
     if (::getenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN");
-        int source_fd = ::dup(STDIN_FILENO);
+        int source_fd;
+        if (::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_DUP_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_SOURCE_DUP_FAIL");
+            errno = EMFILE;
+            source_fd = -1;
+        } else {
+            source_fd = ::dup(STDIN_FILENO);
+        }
         if (source_fd < 0) return false;
         fd = source_fd;
         close_fd = true;
@@ -456,8 +485,22 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     }
     if (::getenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD");
+#ifdef MAKOCODE_TEST_BUILD
+        int owned_fd;
+        if (::getenv("MAKOCODE_TEST_PASSWORD_DUP_FAIL")) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_DUP_FAIL");
+            errno = EMFILE;
+            owned_fd = -1;
+        } else {
+            owned_fd = ::dup(fd);
+        }
+#else
         int owned_fd = ::dup(fd);
-        if (owned_fd < 0) return false;
+#endif
+        if (owned_fd < 0) {
+            if (close_fd && fd != STDIN_FILENO) ::close(fd);
+            return false;
+        }
         if (close_fd && fd != STDIN_FILENO) ::close(fd);
         fd = owned_fd;
         close_fd = true;
@@ -560,22 +603,25 @@ extern "C" bool makocode_platform_read_password(char* buffer,
 #else
     changed = ::tcsetattr(fd, TCSANOW, &hidden) == 0;
 #endif
-#ifdef MAKOCODE_TEST_BUILD
     bool flushed = false;
     if (nonblocking && changed) {
+        int flush_status;
+#ifdef MAKOCODE_TEST_BUILD
         if (::getenv("MAKOCODE_TEST_PASSWORD_TRACK_TCFLUSH")) {
             ::setenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_CALLED", "1", 1);
         }
         if (::getenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_FAIL")) {
             ::unsetenv("MAKOCODE_TEST_PASSWORD_TCFLUSH_FAIL");
             errno = EIO;
+            flush_status = -1;
         } else {
-            flushed = ::tcflush(fd, TCIFLUSH) == 0;
+            flush_status = ::tcflush(fd, TCIFLUSH);
         }
-    }
 #else
-    bool flushed = nonblocking && changed && ::tcflush(fd, TCIFLUSH) == 0;
+        flush_status = ::tcflush(fd, TCIFLUSH);
 #endif
+        flushed = flush_status == 0;
+    }
     bool ok = nonblocking && changed && flushed &&
               write_terminal_text(fd, prompt, strlen(prompt));
     bool overflow = false;

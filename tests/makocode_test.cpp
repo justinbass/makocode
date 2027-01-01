@@ -3045,6 +3045,19 @@ static void interactive_password_case() {
             id + ": terminal echoed the decode password");
     compare_files(visible, visible_out / "visible.bin", id + " visible");
 
+    fs::path backspace_fallback_out = work / "backspace_fallback_out";
+    std::string backspace_fallback_input = "x";
+    backspace_fallback_input.push_back('\b');
+    backspace_fallback_input += visible_password;
+    ProcessResult backspace_fallback_decoded = run_cli_with_password_prompts(
+        work, {"decode", "--output-dir=" + backspace_fallback_out.string(), "--password",
+               pages.front()},
+        {{"Password: ", backspace_fallback_input}}, false, nullptr, -1, -1, 0ul,
+        true, true, 0, false, {}, true, {}, '\x1d');
+    expect_success(backspace_fallback_decoded, id + " backspace fallback");
+    compare_files(visible, backspace_fallback_out / "visible.bin",
+                  id + " backspace fallback");
+
     fs::path hidden_prompt_out = work / "hidden_prompt_out";
     std::string kill_then_visible = "discard";
     kill_then_visible.push_back('\x15');
@@ -3221,6 +3234,13 @@ static void interactive_password_case() {
     expect_success(retried, id + " password retry after interruptions");
     compare_files(visible, retry_out / "visible.bin", id + " password retry after interruptions");
 
+    fs::path uncapped_write_out = work / "uncapped_write_out";
+    ProcessResult uncapped_write = test_build_prompt(
+        uncapped_write_out.string(), {{"MAKOCODE_TEST_TERMINAL_WRITE_MAX", "0"}});
+    expect_success(uncapped_write, id + " password write limit disabled");
+    compare_files(visible, uncapped_write_out / "visible.bin",
+                  id + " password write limit disabled");
+
     for (const auto& item : {std::pair<const char*, const char*>{"MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "tcgetattr"},
                              {"MAKOCODE_TEST_PASSWORD_FCNTL_GET_FAIL", "fcntl get"},
                              {"MAKOCODE_TEST_PASSWORD_FCNTL_SET_FAIL", "fcntl set"},
@@ -3261,10 +3281,13 @@ static void interactive_password_case() {
             id + ": restore fcntl system call failure did not reject the password");
 
     ProcessResult signal_rollback = run_cli_with_password_prompts(
-        work, {"password-rollback-test"}, {}, false, nullptr, -1, -1, 0ul,
-        true, false, 0, false,
+        work, {"password-rollback-test"}, {{"Password: ", std::string(1u, '\x04')}},
+        false, nullptr, -1, -1, 0ul,
+        true, true, 0, true,
         {{"MAKOCODE_TEST_PASSWORD_SIGACTION_FAIL_AT", "3"}});
     expect_success(signal_rollback, id + " signal-handler rollback");
+    require(signal_rollback.out.find("Password: ") == std::string::npos,
+            id + ": signal-handler setup failure reached the password prompt");
 
     ProcessResult hidden_decoded = run_cli(
         work, {"decode", "--output-dir=" + hidden_out.string(),
@@ -7950,7 +7973,7 @@ static std::vector<TestCase> build_cases() {
         std::atomic<unsigned int> responses_written{0u};
         std::thread responder([&]() {
             std::string output;
-            for (unsigned int prompt_number = 1u; prompt_number <= 8u; ++prompt_number) {
+            for (unsigned int prompt_number = 1u; prompt_number <= 9u; ++prompt_number) {
                 for (;;) {
                     unsigned int seen = 0u;
                     size_t search = 0u;
@@ -7988,9 +8011,16 @@ static std::vector<TestCase> build_cases() {
                 }
             }
         });
+        ::setenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL", "1", 1);
+        char automatic_stdin_fallback_buffer[sizeof(expected)] = {};
+        size_t automatic_stdin_fallback_length = 0u;
+        bool automatic_stdin_fallback_result = makocode_platform_read_password(
+            automatic_stdin_fallback_buffer, sizeof(automatic_stdin_fallback_buffer),
+            &automatic_stdin_fallback_length, "Password: ");
         ::unsetenv("MAKOCODE_TEST_PASSWORD_READ_CALLED");
         ::setenv("MAKOCODE_TEST_PASSWORD_TRACK_READ", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_NO_TERMINAL", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "1", 1);
         char no_terminal_buffer[sizeof(expected)] = "stale";
         size_t no_terminal_length = sizeof(expected);
         errno = 0;
@@ -7998,6 +8028,9 @@ static std::vector<TestCase> build_cases() {
             no_terminal_buffer, sizeof(no_terminal_buffer), &no_terminal_length,
             "Password: ");
         int no_terminal_errno = errno;
+        bool no_terminal_skipped_termios =
+            ::getenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL") != nullptr;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL");
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
         char stdin_buffer[sizeof(expected)] = {};
         size_t stdin_length = 0u;
@@ -8006,6 +8039,25 @@ static std::vector<TestCase> build_cases() {
         bool stdin_read_attempted =
             ::getenv("MAKOCODE_TEST_PASSWORD_READ_CALLED") != nullptr;
         ::unsetenv("MAKOCODE_TEST_PASSWORD_TRACK_READ");
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_SOURCE_DUP_FAIL", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "1", 1);
+        char source_duplicate_failure_buffer[sizeof(expected)] = {};
+        size_t source_duplicate_failure_length = 0u;
+        bool source_duplicate_failure_result = makocode_platform_read_password(
+            source_duplicate_failure_buffer, sizeof(source_duplicate_failure_buffer),
+            &source_duplicate_failure_length, "Password: ");
+        bool source_duplicate_failure_injected =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_DUP_FAIL") == nullptr;
+        bool source_duplicate_failure_did_not_publish_fd =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD") == nullptr;
+        bool source_duplicate_failure_stopped_before_followup =
+            ::getenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN") != nullptr &&
+            ::getenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL") != nullptr;
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN");
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL");
         int stdin_flags = ::fcntl(STDIN_FILENO, F_GETFD);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
@@ -8059,6 +8111,7 @@ static std::vector<TestCase> build_cases() {
         int owned_flags = owned_fd >= 0 ? ::fcntl(owned_fd, F_GETFD) : -1;
         bool owned_fd_closed = owned_flags < 0 && errno == EBADF;
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_BEFORE_FORCE_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
         char owned_stdin_buffer[sizeof(expected)] = {};
@@ -8089,6 +8142,28 @@ static std::vector<TestCase> build_cases() {
                                      ? ::fcntl(forced_owned_fd, F_GETFD)
                                      : -1;
         bool forced_owned_fd_closed = forced_owned_flags < 0 && errno == EBADF;
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_FD", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_DUP_FAIL", "1", 1);
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
+        char duplicate_failure_buffer[sizeof(expected)] = {};
+        size_t duplicate_failure_length = 0u;
+        bool duplicate_failure_result = makocode_platform_read_password(
+            duplicate_failure_buffer, sizeof(duplicate_failure_buffer),
+            &duplicate_failure_length, "Password: ");
+        const char* duplicate_failure_source_fd_text =
+            ::getenv("MAKOCODE_TEST_PASSWORD_SOURCE_FD");
+        int duplicate_failure_source_fd = duplicate_failure_source_fd_text
+                                              ? std::atoi(duplicate_failure_source_fd_text)
+                                              : -1;
+        errno = 0;
+        int duplicate_failure_source_flags = duplicate_failure_source_fd >= 0
+                                                 ? ::fcntl(duplicate_failure_source_fd, F_GETFD)
+                                                 : -1;
+        bool duplicate_failure_source_closed =
+            duplicate_failure_source_flags < 0 && errno == EBADF;
+        bool duplicate_failure_did_not_publish_owned_fd =
+            ::getenv("MAKOCODE_TEST_PASSWORD_OWNED_FD") == nullptr;
         ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
         ::setenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "1", 1);
         char tcgetattr_failure_buffer[sizeof(expected)] = {};
@@ -8150,14 +8225,20 @@ static std::vector<TestCase> build_cases() {
         ::close(master);
         ::unsetenv("MAKOCODE_TEST_PASSWORD_OWNED_FD");
         require(restore_stdin >= 0, id + ": unable to restore stdin");
-        require(responses_written.load() == 8u,
+        require(automatic_stdin_fallback_result &&
+                    automatic_stdin_fallback_length == sizeof(expected) - 1u &&
+                    ::memcmp(automatic_stdin_fallback_buffer, expected,
+                             sizeof(expected) - 1u) == 0,
+                id + ": automatic terminal fallback did not read the password");
+        require(responses_written.load() == 9u,
                 id + ": PTY responder did not send all passwords");
         require(stdin_result && stdin_length == sizeof(expected) - 1u &&
                     ::memcmp(stdin_buffer, expected, sizeof(expected) - 1u) == 0 &&
                     stdin_flags >= 0 && stdin_read_attempted,
                 id + ": stdin fallback did not preserve its descriptor or read the password");
         require(!no_terminal_result && no_terminal_length == 0u &&
-                    no_terminal_buffer[0] == '\0' && no_terminal_errno == E2BIG,
+                    no_terminal_buffer[0] == '\0' && no_terminal_errno == E2BIG &&
+                    no_terminal_skipped_termios,
                 id + ": missing terminal was not rejected before termios access");
         require(owned_source_fallback_result &&
                     owned_source_fallback_length == sizeof(expected) - 1u &&
@@ -8185,6 +8266,15 @@ static std::vector<TestCase> build_cases() {
                     ::memcmp(forced_owned_buffer, expected, sizeof(expected) - 1u) == 0 &&
                     forced_owned_fd_closed,
                 id + ": owned descriptor close hook changed success or leaked the descriptor");
+        require(!duplicate_failure_result && duplicate_failure_length == 0u &&
+                    duplicate_failure_source_closed &&
+                    duplicate_failure_did_not_publish_owned_fd,
+                id + ": failed owned descriptor duplication did not clean up its source or published an invalid descriptor");
+        require(!source_duplicate_failure_result && source_duplicate_failure_length == 0u &&
+                    source_duplicate_failure_injected &&
+                    source_duplicate_failure_did_not_publish_fd &&
+                    source_duplicate_failure_stopped_before_followup,
+                id + ": failed source descriptor duplication did not return before publishing a descriptor");
         require(!tcgetattr_failure_result && tcgetattr_failure_length == 0u &&
                     tcgetattr_source_closed,
                 id + ": failed terminal setup did not close its owned source descriptor");
@@ -8196,6 +8286,118 @@ static std::vector<TestCase> build_cases() {
         require(!nonblocking_failure_result && nonblocking_failure_length == 0u &&
                     !nonblocking_failure_flushed,
                 id + ": failed nonblocking setup still flushed terminal input");
+
+        int owned_stdin_master = ::posix_openpt(O_RDWR | O_NOCTTY);
+        require(owned_stdin_master >= 0 && ::grantpt(owned_stdin_master) == 0 &&
+                    ::unlockpt(owned_stdin_master) == 0,
+                id + ": unable to initialize already-owned stdin PTY");
+        char* owned_stdin_slave_name = ::ptsname(owned_stdin_master);
+        int saved_owned_stdin = ::dup(STDIN_FILENO);
+        int owned_stdin_slave = owned_stdin_slave_name
+                                    ? ::open(owned_stdin_slave_name, O_RDWR | O_NOCTTY)
+                                    : -1;
+        if (saved_owned_stdin < 0 || owned_stdin_slave < 0 ||
+            ::dup2(owned_stdin_slave, STDIN_FILENO) < 0) {
+            if (owned_stdin_slave >= 0) ::close(owned_stdin_slave);
+            if (saved_owned_stdin >= 0) ::close(saved_owned_stdin);
+            ::close(owned_stdin_master);
+            throw Failure(id + ": unable to install already-owned stdin PTY");
+        }
+        ::close(owned_stdin_slave);
+        int owned_stdin_restore = ::dup(STDIN_FILENO);
+        require(owned_stdin_restore >= 0,
+                id + ": unable to preserve owned stdin PTY");
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FCNTL_GET_FAIL", "1", 1);
+        char unowned_stdin_buffer[64] = {};
+        size_t unowned_stdin_length = 0u;
+        bool unowned_stdin_result = makocode_platform_read_password(
+            unowned_stdin_buffer, sizeof(unowned_stdin_buffer),
+            &unowned_stdin_length, "Password: ");
+        bool unowned_stdin_reached_fcntl_get_failure =
+            ::getenv("MAKOCODE_TEST_PASSWORD_FCNTL_GET_FAIL") == nullptr;
+        int restore_unowned_stdin = ::dup2(owned_stdin_restore, STDIN_FILENO);
+        require(restore_unowned_stdin >= 0 && !unowned_stdin_result &&
+                    unowned_stdin_length == 0u &&
+                    unowned_stdin_reached_fcntl_get_failure,
+                id + ": initially unowned stdin was closed before terminal setup");
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_SOURCE_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_BEFORE_FORCE_STDIN", "1", 1);
+        ::setenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN", "1", 1);
+        std::thread owned_stdin_responder([&]() {
+            struct pollfd descriptor;
+            descriptor.fd = owned_stdin_master;
+            descriptor.events = POLLIN;
+            descriptor.revents = 0;
+            std::string output;
+            while (output.find("Password: ") == std::string::npos) {
+                int ready;
+                do {
+                    ready = ::poll(&descriptor, 1u, 2000);
+                } while (ready < 0 && errno == EINTR);
+                if (ready <= 0) return;
+                char prompt[64];
+                ssize_t count = ::read(owned_stdin_master, prompt, sizeof(prompt));
+                if (count <= 0) return;
+                output.append(prompt, (size_t)count);
+            }
+            const char response[] = "already-owned-stdin-secret\n";
+            size_t offset = 0u;
+            while (offset < sizeof(response) - 1u) {
+                ssize_t written = ::write(owned_stdin_master, response + offset,
+                                          sizeof(response) - 1u - offset);
+                if (written > 0) offset += (size_t)written;
+                else if (written < 0 && errno == EINTR) continue;
+                else return;
+            }
+        });
+        char already_owned_stdin_buffer[64] = {};
+        size_t already_owned_stdin_length = 0u;
+        bool already_owned_stdin_result = makocode_platform_read_password(
+            already_owned_stdin_buffer, sizeof(already_owned_stdin_buffer),
+            &already_owned_stdin_length, "Password: ");
+        owned_stdin_responder.join();
+        int restore_owned_stdin = ::dup2(saved_owned_stdin, STDIN_FILENO);
+        ::close(owned_stdin_restore);
+        ::close(saved_owned_stdin);
+        ::close(owned_stdin_master);
+        require(restore_owned_stdin >= 0 &&
+                    already_owned_stdin_result &&
+                    already_owned_stdin_length == sizeof("already-owned-stdin-secret") - 1u &&
+                    ::memcmp(already_owned_stdin_buffer, "already-owned-stdin-secret",
+                             sizeof("already-owned-stdin-secret") - 1u) == 0,
+                id + ": password input failed when setup encountered an already selected stdin descriptor");
+
+        pid_t nonterminal_child = ::fork();
+        require(nonterminal_child >= 0,
+                id + ": unable to fork nonterminal stdin probe");
+        if (nonterminal_child == 0) {
+            if (::setsid() < 0) _exit(2);
+            int input_pipe[2];
+            if (::pipe(input_pipe) != 0 ||
+                ::dup2(input_pipe[0], STDIN_FILENO) < 0) _exit(2);
+            ::close(input_pipe[0]);
+            ::close(input_pipe[1]);
+            ::setenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL", "1", 1);
+            char nonterminal_buffer[16] = {};
+            size_t nonterminal_length = 0u;
+            bool nonterminal_result = makocode_platform_read_password(
+                nonterminal_buffer, sizeof(nonterminal_buffer),
+                &nonterminal_length, "Password: ");
+            bool skipped_termios =
+                ::getenv("MAKOCODE_TEST_PASSWORD_TCGETATTR_FAIL") != nullptr;
+            _exit(!nonterminal_result && nonterminal_length == 0u &&
+                          skipped_termios
+                      ? 0
+                      : 1);
+        }
+        int nonterminal_status = 0;
+        while (::waitpid(nonterminal_child, &nonterminal_status, 0) < 0 &&
+               errno == EINTR) {}
+        require(WIFEXITED(nonterminal_status) &&
+                    WEXITSTATUS(nonterminal_status) == 0,
+                id + ": nonterminal stdin unexpectedly reached terminal setup");
     }});
     cases.push_back({"1093_password_signal_after_select_interruption",
                      "Password input aborts when interrupted by a signal",
@@ -18942,6 +19144,179 @@ static std::vector<TestCase> build_cases() {
                     equals_options.out.find("minify: wrote 1 PPM page(s)") != std::string::npos,
                 id + ": equals-form output path was not used");
 
+        const std::string long_stale_prefix(120u, 's');
+        fs::path stale_after_allocation_failure = work / (long_stale_prefix + "_0001.ppm");
+        fs::path stale_unlink_marker = work / "stale_unlink_attempted";
+        write_file(stale_after_allocation_failure, "stale page");
+        ProcessResult stale_path_terminator_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", long_stale_prefix + ".cpp"},
+            "stale_path_terminator_allocation",
+            {{"MAKOCODE_TEST_FAIL_STALE_PATH_TERMINATOR", "1"},
+             {"MAKOCODE_TEST_UNLINK_TRACK_FILE", stale_unlink_marker.string()}}, 0ul);
+        expect_success(stale_path_terminator_failure,
+                       id + " stale-path terminator allocation failure mode");
+        require(stale_path_terminator_failure.out.find("minify: wrote 1 PPM page(s)") !=
+                    std::string::npos &&
+                    fs::exists(stale_after_allocation_failure) &&
+                    !fs::exists(stale_unlink_marker),
+                id + ": failed stale-path terminator attempted an unlink");
+
+        ProcessResult page_path_terminator_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "page_path_terminator.cpp"},
+            "page_path_terminator_failure",
+            {{"MAKOCODE_TEST_FAIL_PAGE_PATH_TERMINATOR", "1"}}, 0ul);
+        expect_failure(page_path_terminator_failure,
+                       id + " page-path terminator failure");
+        require(!fs::exists(work / "page_path_terminator_0000.ppm"),
+                id + ": failed page-path termination created a PPM file");
+
+        ProcessResult page_path_index_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "page_path_index.cpp"},
+            "page_path_index_failure",
+            {{"MAKOCODE_TEST_FAIL_PAGE_PATH_INDEX", "1"}}, 0ul);
+        expect_failure(page_path_index_failure, id + " page-path index failure");
+        require(!fs::exists(work / "page_path_index_0000.ppm"),
+                id + ": failed page-index append created a PPM file");
+
+        ProcessResult page_path_index_length_overflow = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "page_path_index_length_overflow.cpp"},
+            "page_path_index_length_overflow",
+            {{"MAKOCODE_TEST_PAGE_INDEX_LENGTH_OVERFLOW", "1"}}, 0ul);
+        expect_failure(page_path_index_length_overflow,
+                       id + " page-index length overflow");
+        require(!fs::exists(work / "page_path_index_length_overflow_0000.ppm"),
+                id + ": oversized page-index length created a PPM file");
+
+        ProcessResult page_path_index_length_zero = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "page_path_index_length_zero.cpp"},
+            "page_path_index_length_zero",
+            {{"MAKOCODE_TEST_PAGE_INDEX_LENGTH_ZERO", "1"}}, 0ul);
+        expect_failure(page_path_index_length_zero,
+                       id + " zero page-index length");
+        require(!fs::exists(work / "page_path_index_length_zero_0000.ppm"),
+                id + ": zero page-index length created a PPM file");
+
+        ProcessResult page_path_suffix_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "page_path_suffix.cpp"},
+            "page_path_suffix_failure",
+            {{"MAKOCODE_TEST_FAIL_PAGE_PATH_SUFFIX", "1"}}, 0ul);
+        expect_failure(page_path_suffix_failure,
+                       id + " page-path suffix failure");
+        require(!fs::exists(work / "page_path_suffix_0000.ppm"),
+                id + ": failed page-path suffix append created a PPM file");
+
+        fs::path page_path_throw_work = work / "page_path_allocation_throw";
+        fs::create_directories(page_path_throw_work);
+        write_file(page_path_throw_work / "source.cpp", "int value;\n");
+        std::string long_page_output(120u, 'q');
+        long_page_output += ".cpp";
+        const std::string long_page_prefix = long_page_output.substr(0u, 120u);
+        char page_input[] = "source.cpp";
+        char page_width_flag[] = "--width";
+        char page_width_value[] = "240";
+        char page_height_flag[] = "--height";
+        char page_height_value[] = "80";
+        char page_output_flag[] = "--output";
+        std::vector<char*> page_minify_args = {
+            page_input, page_width_flag, page_width_value,
+            page_height_flag, page_height_value, page_output_flag,
+            long_page_output.data()};
+        fs::path previous_directory = fs::current_path();
+        fs::current_path(page_path_throw_work);
+        minify_allocation_count = 0ul;
+        minify_allocation_throw_at = 7ul;
+        int page_path_throw_status = 0;
+        bool page_path_allocation_exception_escaped = false;
+        try {
+            page_path_throw_status = command_minify(
+                (int)page_minify_args.size(), page_minify_args.data());
+        } catch (...) {
+            page_path_allocation_exception_escaped = true;
+        }
+        unsigned long page_path_throw_allocation_count = minify_allocation_count;
+        minify_allocation_throw_at = 0ul;
+        minify_allocation_count = 0ul;
+        fs::current_path(previous_directory);
+        require(!page_path_allocation_exception_escaped &&
+                    page_path_throw_status == 1 &&
+                    page_path_throw_allocation_count == 7ul &&
+                    !fs::exists(page_path_throw_work /
+                                (long_page_prefix + "_0000.ppm")),
+                id + ": page-path allocation exception escaped or created a PPM");
+
+        const std::string failed_prefix_prefix(120u, 'p');
+        fs::path stale_after_prefix_failure = work / (failed_prefix_prefix + "_0001.ppm");
+        fs::path prefix_unlink_marker = work / "stale_prefix_unlink_attempted";
+        write_file(stale_after_prefix_failure, "stale page");
+        ProcessResult stale_path_prefix_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", failed_prefix_prefix + ".cpp"},
+            "stale_path_prefix_allocation",
+            {{"MAKOCODE_TEST_FAIL_STALE_PATH_PREFIX", "1"},
+             {"MAKOCODE_TEST_UNLINK_TRACK_FILE", prefix_unlink_marker.string()}}, 0ul);
+        expect_success(stale_path_prefix_failure,
+                       id + " stale-path prefix allocation failure mode");
+        require(stale_path_prefix_failure.out.find("minify: wrote 1 PPM page(s)") !=
+                    std::string::npos &&
+                    fs::exists(stale_after_prefix_failure) &&
+                    !fs::exists(prefix_unlink_marker),
+                id + ": failed stale-path prefix attempted an unlink");
+
+        const std::string failed_suffix_prefix(120u, 't');
+        fs::path stale_after_suffix_failure = work / (failed_suffix_prefix + "_0001.ppm");
+        fs::path suffix_unlink_marker = work / "stale_suffix_unlink_attempted";
+        write_file(stale_after_suffix_failure, "stale page");
+        ProcessResult stale_path_suffix_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", failed_suffix_prefix + ".cpp"},
+            "stale_path_suffix_allocation",
+            {{"MAKOCODE_TEST_FAIL_STALE_PATH_SUFFIX", "1"},
+             {"MAKOCODE_TEST_UNLINK_TRACK_FILE", suffix_unlink_marker.string()}}, 0ul);
+        expect_success(stale_path_suffix_failure,
+                       id + " stale-path suffix allocation failure mode");
+        require(stale_path_suffix_failure.out.find("minify: wrote 1 PPM page(s)") !=
+                    std::string::npos &&
+                    fs::exists(stale_after_suffix_failure) &&
+                    !fs::exists(suffix_unlink_marker),
+                id + ": failed stale-path suffix attempted an unlink");
+
+        const std::string failed_index_prefix(120u, 'i');
+        fs::path stale_after_index_failure = work / (failed_index_prefix + "_0001.ppm");
+        fs::path index_unlink_marker = work / "stale_index_unlink_attempted";
+        write_file(stale_after_index_failure, "stale page");
+        ProcessResult stale_path_index_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", failed_index_prefix + ".cpp"},
+            "stale_path_index_allocation",
+            {{"MAKOCODE_TEST_FAIL_STALE_PATH_INDEX", "1"},
+             {"MAKOCODE_TEST_UNLINK_TRACK_FILE", index_unlink_marker.string()}}, 0ul);
+        expect_success(stale_path_index_failure,
+                       id + " stale-path index allocation failure mode");
+        require(stale_path_index_failure.out.find("minify: wrote 1 PPM page(s)") !=
+                    std::string::npos &&
+                    fs::exists(stale_after_index_failure) &&
+                    !fs::exists(index_unlink_marker),
+                id + ": failed stale-path index attempted an unlink");
+
+        write_file(work / "result_0001.ppm", "stale page after prefix allocation failure");
+        write_file(work / "0001.ppm", "unrelated relative-path sentinel");
+        ProcessResult stale_path_prefix_real_allocation_failure = run_minify(
+            work, {"source.cpp", "--width", "240", "--height", "80",
+                   "--output", "result.cpp"},
+            "stale_path_prefix_real_allocation_failure", {}, 8ul);
+        require(stale_path_prefix_real_allocation_failure.status != 0 &&
+                    stale_path_prefix_real_allocation_failure.out.find(
+                        "minify: wrote 1 PPM page(s)") != std::string::npos &&
+                    fs::exists(work / "result_0001.ppm") &&
+                    fs::exists(work / "0001.ppm"),
+                id + ": failed stale-path prefix allocation reached the relative unlink");
+
         fs::path dotted_input_dir = work / "dir.with.dot";
         fs::create_directories(dotted_input_dir);
         write_file(dotted_input_dir / "source", "int dotted;\n");
@@ -19022,13 +19397,6 @@ static std::vector<TestCase> build_cases() {
         expect_success(oversized_ppm, id + " oversized PPM rejection mode");
         require(has_message(oversized_ppm, "minify: rendered PPM is too large"),
                 id + ": oversized PPM diagnostic changed");
-        ProcessResult simulated_size_limit = run_minify(
-            work, {"source.cpp", "--width", "100", "--height", "8"},
-            "simulated_size_limit", {{"MAKOCODE_TEST_MINIFY_SIZE_MAX", "128"}}, 6ul);
-        expect_success(simulated_size_limit, id + " simulated size-limit rejection mode");
-        require(has_message(simulated_size_limit, "minify: rendered PPM is too large"),
-                id + ": simulated scanline size-limit diagnostic changed");
-
         write_file(work / "preprocessor_lines.cpp", "#define A 1\nA\n");
         ProcessResult preprocessor_lines = run_minify(
             work, {"preprocessor_lines.cpp", "--width", "240", "--height", "80"},
@@ -19037,6 +19405,29 @@ static std::vector<TestCase> build_cases() {
         fs::path preprocessor_page_path = work / "preprocessor_lines_minified_0000.ppm";
         require(fs::exists(preprocessor_page_path),
                 id + ": minify did not render preprocessor newline input");
+        write_file(work / "preprocessor_after_code.cpp", "int before;\n#define AFTER 1\n");
+        ProcessResult preprocessor_after_code = run_minify(
+            work, {"preprocessor_after_code.cpp", "--width", "240", "--height", "80"},
+            "preprocessor_after_code", {}, 0ul);
+        expect_success(preprocessor_after_code, id + " preprocessor after code");
+        require(read_file(work / "preprocessor_after_code_minified.cpp") ==
+                    "int before;\n#define AFTER 1",
+                id + ": preprocessor directive after code lost its line boundary");
+        write_file(work / "preprocessor_before_code.cpp", "#define BEFORE 1\nint after;\n");
+        ProcessResult preprocessor_before_code = run_minify(
+            work, {"preprocessor_before_code.cpp", "--width", "240", "--height", "80"},
+            "preprocessor_before_code", {}, 0ul);
+        expect_success(preprocessor_before_code, id + " code after preprocessor");
+        require(read_file(work / "preprocessor_before_code_minified.cpp") ==
+                    "#define BEFORE 1\nint after;",
+                id + ": code after preprocessor directive lost its line boundary");
+        write_file(work / "duplicate_spaces.cpp", "int  doubled;\n");
+        ProcessResult duplicate_spaces = run_minify(
+            work, {"duplicate_spaces.cpp", "--width", "240", "--height", "80"},
+            "duplicate_spaces", {}, 0ul);
+        expect_success(duplicate_spaces, id + " duplicate space compaction");
+        require(read_file(work / "duplicate_spaces_minified.cpp") == "int doubled;",
+                id + ": consecutive spaces were not compacted to one");
         PpmImage preprocessor_page = read_ppm(preprocessor_page_path);
         const size_t newline_cell_offset = (7u * 240u + 11u * 6u) * 3u;
         for (size_t pixel = newline_cell_offset;
@@ -19069,6 +19460,12 @@ static std::vector<TestCase> build_cases() {
         expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80"},
                                   2ul, "page_prefix_allocation",
                                   "minify: failed to build page filename prefix");
+        const std::string exact_capacity_prefix(64u, 'p');
+        expect_allocation_failure(
+            work, {"source.cpp", "--width", "240", "--height", "80", "--output",
+                   exact_capacity_prefix + ".cpp"},
+            3ul, "page_prefix_separator_allocation",
+            "minify: failed to build page filename prefix");
 
         fs::create_directories(work / "d.with.dot");
         std::string long_no_extension = "d.with.dot/" + std::string(45u, 'a');
@@ -19105,6 +19502,11 @@ static std::vector<TestCase> build_cases() {
                                   "minify: failed to read input file");
         expect_allocation_failure(work, {"source.cpp", "--width", "240", "--height", "80"},
                                   5ul, "minified_character_allocation",
+                                  "minify: failed to compact whitespace");
+        write_file(work / "newline_compaction.cpp", std::string(64u, 'a') + "\n");
+        expect_allocation_failure(work,
+                                  {"newline_compaction.cpp", "--width", "240", "--height", "80"},
+                                  6ul, "newline_compaction_allocation",
                                   "minify: failed to compact whitespace");
         ProcessResult read_error = run_minify(
             work, {"source.cpp", "--width", "240", "--height", "80"},
@@ -19210,6 +19612,29 @@ static std::vector<TestCase> build_cases() {
                                          "--output", "scanline_alloc.cpp"},
                                   6ul, "scanline_allocation",
                                   "minify: failed to allocate PPM scanline");
+        std::vector<std::string> scanline_throw_args{
+            "source.cpp", "--width", "240", "--height", "80",
+            "--output", "scanline_throw.cpp"};
+        std::vector<char*> scanline_throw_argv;
+        for (std::string& arg : scanline_throw_args) scanline_throw_argv.push_back(arg.data());
+        fs::path scanline_throw_previous_directory = fs::current_path();
+        fs::current_path(work);
+        minify_allocation_count = 0ul;
+        minify_allocation_throw_at = 6ul;
+        int scanline_throw_status = 0;
+        bool scanline_allocation_exception_escaped = false;
+        try {
+            scanline_throw_status = command_minify(
+                (int)scanline_throw_argv.size(), scanline_throw_argv.data());
+        } catch (...) {
+            scanline_allocation_exception_escaped = true;
+        }
+        minify_allocation_throw_at = 0ul;
+        minify_allocation_count = 0ul;
+        fs::current_path(scanline_throw_previous_directory);
+        require(!scanline_allocation_exception_escaped && scanline_throw_status == 1 &&
+                    !fs::exists(work / "scanline_throw_0000.ppm"),
+                id + ": scanline allocation exception escaped or created a PPM");
         fs::create_directory(work / "blocked.cpp");
         expect_minify_failure({"source.cpp", "--width", "240", "--height", "80",
                                "--output", "blocked.cpp"},
@@ -19260,12 +19685,16 @@ static std::vector<TestCase> build_cases() {
         run_probe("stat-null-info");
         run_probe("is-symlink-null");
         run_probe("read-directory-null");
-        run_probe("read-directory-null-entry", {(work / "directory").string()});
+        run_probe("read-directory-null-entry", {(work / "directory").string()},
+                  {{"MAKOCODE_TEST_FAIL_OPEN_DIRECTORY", (work / "other-directory").string()}});
+        run_probe("open-directory-no-hook", {(work / "directory").string()});
         run_probe("close-directory-null");
         run_probe("secure-random-zero");
         run_probe("secure-random-null-nonzero");
-        run_probe("password-invalid-capacity", {},
-                  {{"MAKOCODE_TEST_PASSWORD_TRACK_INVALID_ARGUMENT", "1"}});
+        run_probe("password-invalid-capacity");
+        run_probe("password-null-buffer");
+        run_probe("password-null-length");
+        run_probe("password-null-prompt");
         run_probe("utc-null");
         run_probe("utc-small");
         run_probe("utc-zero-capacity");
@@ -19286,13 +19715,35 @@ static std::vector<TestCase> build_cases() {
                   {{"MAKOCODE_TEST_FAIL_SECOND_OPEN_FILE", (work / "readable").string()}});
         run_probe("second-open-mismatch", {(work / "readable").string()},
                   {{"MAKOCODE_TEST_FAIL_SECOND_OPEN_FILE", (work / "different").string()}});
+        run_probe("second-open-null", {},
+                  {{"MAKOCODE_TEST_FAIL_SECOND_OPEN_FILE", (work / "readable").string()}});
         run_probe("create-directory-race-null", {},
                   {{"MAKOCODE_TEST_CREATE_DIR_RACE_PATH", "race-path"}});
+        run_probe("create-directory-disappear-null", {},
+                  {{"MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH", "race-path"}});
         run_probe("create-directory-swap-incomplete", {(work / "swap").string()},
                   {{"MAKOCODE_TEST_SWAP_DIR_PATH", (work / "swap").string()},
                    {"MAKOCODE_TEST_SWAP_DIR_BACKUP", (work / "swap-backup").string()}});
+        run_probe("create-directory-swap-complete",
+                  {(work / "swap-complete").string(), (work / "swap-target").string(),
+                   (work / "swap-complete-backup").string()},
+                  {{"MAKOCODE_TEST_SWAP_DIR_PATH", (work / "swap-complete").string()},
+                   {"MAKOCODE_TEST_SWAP_DIR_BACKUP", (work / "swap-complete-backup").string()},
+                   {"MAKOCODE_TEST_SWAP_DIR_TARGET", (work / "swap-target").string()}});
+        fs::create_directories(work / "different-swap-path");
+        run_probe("create-directory-swap-mismatch",
+                  {(work / "swap-mismatch").string(), (work / "different-swap-path").string(),
+                   (work / "swap-mismatch-backup").string()},
+                  {{"MAKOCODE_TEST_SWAP_DIR_PATH", (work / "different-swap-path").string()},
+                   {"MAKOCODE_TEST_SWAP_DIR_BACKUP", (work / "swap-mismatch-backup").string()},
+                   {"MAKOCODE_TEST_SWAP_DIR_TARGET", (work / "swap-target").string()}});
         run_probe("create-directory-race-nonmatch", {(work / "race-nonmatch").string()},
                   {{"MAKOCODE_TEST_CREATE_DIR_RACE_PATH", (work / "different-race-path").string()}});
+        run_probe("create-directory-race-match", {(work / "race-match").string()},
+                  {{"MAKOCODE_TEST_CREATE_DIR_RACE_PATH", (work / "race-match").string()}});
+        run_probe("create-directory-race-disappear", {(work / "race-disappear").string()},
+                  {{"MAKOCODE_TEST_CREATE_DIR_RACE_DISAPPEAR_PATH",
+                    (work / "race-disappear").string()}});
         run_probe("read-eintr", {}, {{"MAKOCODE_TEST_EINTR_NEXT_READ", "1"}});
         run_probe("write-eintr", {}, {{"MAKOCODE_TEST_EINTR_NEXT_WRITE", "1"}});
         run_probe("write-zero-failure-index", {(work / "write-zero").string()},
@@ -32225,6 +32676,13 @@ int main(int argc, char** argv) {
             makocode_platform_close_directory(directory);
             return result == -1 ? 0 : 1;
         }
+        if (std::strcmp(probe, "open-directory-no-hook") == 0 && argc >= 4) {
+            ::unsetenv("MAKOCODE_TEST_FAIL_OPEN_DIRECTORY");
+            MakoPlatformDirectory* directory = makocode_platform_open_directory(argv[3]);
+            if (!directory) return 2;
+            makocode_platform_close_directory(directory);
+            return 0;
+        }
         if (std::strcmp(probe, "close-directory-null") == 0) {
             makocode_platform_close_directory(nullptr);
             return 0;
@@ -32242,6 +32700,38 @@ int main(int argc, char** argv) {
             bool result = makocode_platform_read_password(
                 buffer, sizeof(buffer), &length, "Password: ");
             return !result && buffer[0] == 'x' && length == 1u &&
+                           ::getenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED")
+                       ? 0
+                       : 1;
+        }
+        if (std::strcmp(probe, "password-null-buffer") == 0) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED");
+            char buffer[8] = {'x'};
+            size_t length = 1u;
+            bool result = makocode_platform_read_password(
+                nullptr, sizeof(buffer), &length, "Password: ");
+            return !result && buffer[0] == 'x' && length == 1u &&
+                           ::getenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED")
+                       ? 0
+                       : 1;
+        }
+        if (std::strcmp(probe, "password-null-prompt") == 0) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED");
+            char buffer[8] = {'x'};
+            size_t length = 1u;
+            bool result = makocode_platform_read_password(
+                buffer, sizeof(buffer), &length, nullptr);
+            return !result && buffer[0] == 'x' && length == 1u &&
+                           ::getenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED")
+                       ? 0
+                       : 1;
+        }
+        if (std::strcmp(probe, "password-null-length") == 0) {
+            ::unsetenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED");
+            char buffer[8] = {'x'};
+            bool result = makocode_platform_read_password(
+                buffer, sizeof(buffer), nullptr, "Password: ");
+            return !result && buffer[0] == 'x' &&
                            ::getenv("MAKOCODE_TEST_PASSWORD_INVALID_ARGUMENT_REJECTED")
                        ? 0
                        : 1;
@@ -32334,7 +32824,13 @@ int main(int argc, char** argv) {
             if (second >= 0) makocode_platform_close(second);
             return first >= 0 && second >= 0 ? 0 : 1;
         }
+        if (std::strcmp(probe, "second-open-null") == 0) {
+            return makocode_platform_open(nullptr, MAKOCODE_OPEN_READ) < 0 ? 0 : 1;
+        }
         if (std::strcmp(probe, "create-directory-race-null") == 0) {
+            return makocode_platform_create_directory(nullptr) < 0 ? 0 : 1;
+        }
+        if (std::strcmp(probe, "create-directory-disappear-null") == 0) {
             return makocode_platform_create_directory(nullptr) < 0 ? 0 : 1;
         }
         if (std::strcmp(probe, "create-directory-swap-incomplete") == 0 && argc >= 4) {
@@ -32344,8 +32840,45 @@ int main(int argc, char** argv) {
                 makocode_platform_stat(argv[3], &info) == 0 && info.is_directory;
             return remains_directory ? 0 : 1;
         }
+        if (std::strcmp(probe, "create-directory-swap-mismatch") == 0 && argc >= 6) {
+            int result = makocode_platform_create_directory(argv[3]);
+            MakoPlatformFileInfo created_info = {};
+            MakoPlatformFileInfo swap_info = {};
+            MakoPlatformFileInfo backup_info = {};
+            bool unchanged = result == 0 &&
+                makocode_platform_stat(argv[3], &created_info) == 0 && created_info.is_directory &&
+                makocode_platform_stat(argv[4], &swap_info) == 0 && swap_info.is_directory &&
+                makocode_platform_stat(argv[5], &backup_info) < 0;
+            return unchanged ? 0 : 1;
+        }
+        if (std::strcmp(probe, "create-directory-swap-complete") == 0 && argc >= 6) {
+            int result = makocode_platform_create_directory(argv[3]);
+            MakoPlatformFileInfo info = {};
+            struct stat path_info;
+            char link_target[4096];
+            ssize_t link_length = ::readlink(argv[3], link_target, sizeof(link_target) - 1u);
+            if (link_length >= 0) link_target[link_length] = '\0';
+            bool swapped = result == 0 &&
+                           makocode_platform_stat(argv[5], &info) == 0 && info.is_directory &&
+                           ::lstat(argv[3], &path_info) == 0 && S_ISLNK(path_info.st_mode) &&
+                           link_length >= 0 && std::strcmp(link_target, argv[4]) == 0;
+            return swapped ? 0 : 1;
+        }
         if (std::strcmp(probe, "create-directory-race-nonmatch") == 0 && argc >= 4) {
             return makocode_platform_create_directory(argv[3]) == 0 ? 0 : 1;
+        }
+        if (std::strcmp(probe, "create-directory-race-match") == 0 && argc >= 4) {
+            int result = makocode_platform_create_directory(argv[3]);
+            MakoPlatformFileInfo info = {};
+            return result == 1 && makocode_platform_stat(argv[3], &info) == 0 &&
+                           info.is_directory
+                       ? 0
+                       : 1;
+        }
+        if (std::strcmp(probe, "create-directory-race-disappear") == 0 && argc >= 4) {
+            int result = makocode_platform_create_directory(argv[3]);
+            MakoPlatformFileInfo info = {};
+            return result == 1 && makocode_platform_stat(argv[3], &info) < 0 ? 0 : 1;
         }
         if (std::strcmp(probe, "read-eintr") == 0) {
             int descriptors[2];
@@ -32486,6 +33019,7 @@ int main(int argc, char** argv) {
             size_t length = 0u;
             bool result = makocode_platform_read_password(
                 buffer, sizeof(buffer), &length, "Password: ");
+            if (!result) std::cout << "password input failed\n";
             struct sigaction actual_int = {};
             struct sigaction actual_term = {};
             ::sigaction(SIGINT, nullptr, &actual_int);

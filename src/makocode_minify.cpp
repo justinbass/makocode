@@ -5,6 +5,7 @@
  * No warranty; see LICENSE.
  */
 #include "makocode_common.hpp"
+#include <new>
 #include <stdlib.h>
 static bool read_file_into_buffer(const char* path, makocode::ByteBuffer& buffer) {
     buffer.release();
@@ -368,11 +369,8 @@ int command_minify(int arg_count, char** args) {
             continue;
         }
         if (line_start && ch == '#') {
-            if (minified.size > 0u) {
-                u8& previous = minified.data[minified.size - 1u];
-                if (previous == ' ') {
-                    previous = '\n';
-                }
+            if (minified.size > 0u && minified.data[minified.size - 1u] == ' ') {
+                minified.data[minified.size - 1u] = '\n';
             }
             if (!minified.push('#')) {
                 minified.release();
@@ -429,17 +427,6 @@ int command_minify(int arg_count, char** args) {
     if (!page_count) page_count = 1u;
     u64 pixel_count = image_width * image_height;
     u64 scanline_size_limit = (u64)USIZE_MAX_VALUE;
-#ifdef MAKOCODE_TEST_BUILD
-    const char* test_size_limit_text = ::getenv("MAKOCODE_TEST_MINIFY_SIZE_MAX");
-    if (test_size_limit_text) {
-        u64 test_size_limit = 0u;
-        if (ascii_to_u64(test_size_limit_text,
-                         ascii_length(test_size_limit_text),
-                         &test_size_limit)) {
-            scanline_size_limit = test_size_limit;
-        }
-    }
-#endif
     if (pixel_count > U64_MAX_VALUE / 3u ||
         image_width > scanline_size_limit / 3u) {
         console_line(2, "minify: rendered PPM is too large");
@@ -453,7 +440,13 @@ int command_minify(int arg_count, char** args) {
         }
     }
     usize scanline_size = (usize)(image_width * 3u);
-    u8* scanline = (u8*)makocode_platform_malloc((size_t)scanline_size);
+    u8* scanline = 0;
+    try {
+        scanline = (u8*)makocode_platform_malloc((size_t)scanline_size);
+    } catch (const std::bad_alloc&) {
+        console_line(2, "minify: failed to allocate PPM scanline");
+        return 1;
+    }
     if (!scanline) {
         console_line(2, "minify: failed to allocate PPM scanline");
         return 1;
@@ -465,12 +458,54 @@ int command_minify(int arg_count, char** args) {
                                          sizeof(page_index_text),
                                          "%04llu",
                                          (unsigned long long)page_index);
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_OVERFLOW")) {
+            page_index_length = (int)sizeof(page_index_text);
+        }
+        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_ZERO")) {
+            page_index_length = 0;
+        }
+#endif
         makocode::ByteBuffer page_path;
-        if (page_index_length <= 0 || (usize)page_index_length >= sizeof(page_index_text) ||
-            !page_path.append_bytes(page_prefix.data, page_prefix.size) ||
-            !page_path.append_bytes((const u8*)page_index_text, (usize)page_index_length) ||
-            !page_path.append_bytes((const u8*)".ppm", 4u) ||
-            !page_path.append_char('\0')) {
+        bool page_prefix_appended = false;
+        try {
+            page_prefix_appended =
+                page_path.append_bytes(page_prefix.data, page_prefix.size);
+        } catch (const std::bad_alloc&) {
+            page_prefix_appended = false;
+        }
+        bool page_index_appended = true;
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_INDEX")) {
+            page_index_appended = false;
+        } else
+#endif
+        if (page_prefix_appended) {
+            page_index_appended = page_path.append_bytes(
+                (const u8*)page_index_text, (usize)page_index_length);
+        }
+        bool page_suffix_appended = true;
+#ifdef MAKOCODE_TEST_BUILD
+        if (page_prefix_appended && page_index_appended &&
+            ::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_SUFFIX")) {
+            page_suffix_appended = false;
+        } else
+#endif
+        if (page_prefix_appended && page_index_appended) {
+            page_suffix_appended = page_path.append_bytes((const u8*)".ppm", 4u);
+        }
+        bool page_path_terminated =
+            page_index_length > 0 && (usize)page_index_length < sizeof(page_index_text) &&
+            page_prefix_appended &&
+            page_index_appended &&
+            page_suffix_appended &&
+            page_path.append_char('\0');
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_TERMINATOR")) {
+            page_path_terminated = false;
+        }
+#endif
+        if (!page_path_terminated) {
             ppm_ok = false;
             break;
         }
@@ -505,9 +540,7 @@ int command_minify(int arg_count, char** args) {
                         }
                     } else {
                         const GlyphPattern* glyph = footer_lookup_glyph((char)ch);
-                        if (glyph) {
-                            glyph_row_pattern = glyph->rows[glyph_row];
-                        }
+                        glyph_row_pattern = glyph->rows[glyph_row];
                     }
                     if (glyph_row_pattern) {
                         u64 pixel_left = column * cell_width;
@@ -543,10 +576,37 @@ int command_minify(int arg_count, char** args) {
                                           "%04llu",
                                           (unsigned long long)stale_page);
         makocode::ByteBuffer stale_path;
-        if (!stale_path.append_bytes(page_prefix.data, page_prefix.size) ||
-            !stale_path.append_bytes((const u8*)stale_index_text, (usize)stale_index_length) ||
-            !stale_path.append_bytes((const u8*)".ppm", 4u) ||
-            !stale_path.append_char('\0') ||
+        bool stale_path_terminated = stale_path.append_bytes(page_prefix.data, page_prefix.size);
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_PREFIX")) {
+            stale_path_terminated = false;
+        }
+#endif
+        if (stale_path_terminated) {
+            bool stale_index_appended =
+                stale_path.append_bytes((const u8*)stale_index_text, (usize)stale_index_length);
+#ifdef MAKOCODE_TEST_BUILD
+            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_INDEX")) {
+                stale_index_appended = false;
+            }
+#endif
+            stale_path_terminated = stale_index_appended;
+        }
+        if (stale_path_terminated) {
+            bool stale_suffix_appended = stale_path.append_bytes((const u8*)".ppm", 4u);
+#ifdef MAKOCODE_TEST_BUILD
+            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_SUFFIX")) {
+                stale_suffix_appended = false;
+            }
+#endif
+            stale_path_terminated = stale_suffix_appended && stale_path.append_char('\0');
+        }
+#ifdef MAKOCODE_TEST_BUILD
+        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_TERMINATOR")) {
+            stale_path_terminated = false;
+        }
+#endif
+        if (!stale_path_terminated ||
             makocode_platform_unlink((const char*)stale_path.data) != 0) {
             break;
         }

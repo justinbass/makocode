@@ -2292,7 +2292,7 @@ bool footer_build_page_text(const PageFooterConfig& footer,
                                    u64 page_count,
                                    makocode::ByteBuffer& buffer);
 
-void console_line(int fd, const char* text);
+void console_line(int fd, const char* text) noexcept;
 
 u8 rotate_right_u8(u8 value, u8 amount);
 
@@ -2338,7 +2338,7 @@ namespace makocode {
 void sha256_init(Sha256State& state);
 } // namespace makocode
 
-bool write_bytes_to_file(const char* path, const u8* data, usize length);
+bool write_bytes_to_file(const char* path, const u8* data, usize length) noexcept;
 
 bool normalize_store_path(const char* source,
                                  makocode::ByteBuffer& output);
@@ -2381,7 +2381,7 @@ bool frame_bits_to_payload(const u8*, u64, const PpmParserState&,
 void fiducial_select_color(const ImageMappingConfig& mapping,
                                   u8* fiducial_rgb);
 
-void console_write(int fd, const char* text);
+void console_write(int fd, const char* text) noexcept;
 
 #ifdef MAKOCODE_TEST_BUILD
 extern thread_local bool makocode_test_quiet_stderr;
