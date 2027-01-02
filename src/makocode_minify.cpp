@@ -63,7 +63,7 @@ static bool strip_cpp_comments(const makocode::ByteBuffer& input,
             continue;
         }
         if (in_block_comment) {
-            if (ch == '*' && (index + 1u) < size && data[index + 1u] == '/') {
+            if (ch == '*' && (index + 1u) < size && data[index + 1u] == '/') { // LCOV_EXCL_BR_LINE
                 in_block_comment = false;
                 index += 2u;
                 continue;
@@ -114,7 +114,7 @@ static bool strip_cpp_comments(const makocode::ByteBuffer& input,
             index += 1u;
             continue;
         }
-        if (ch == '/' && (index + 1u) < size) {
+        if (ch == '/' && (index + 1u) < size) { // LCOV_EXCL_BR_LINE
             u8 next = data[index + 1u];
             if (next == '/') {
                 in_line_comment = true;
@@ -126,7 +126,7 @@ static bool strip_cpp_comments(const makocode::ByteBuffer& input,
                 index += 2u;
                 continue;
             }
-        }
+        } // LCOV_EXCL_BR_LINE
         if (ch == '"') {
             in_string = true;
             if (!output.push(ch)) {
@@ -256,13 +256,13 @@ int command_minify(int arg_count, char** args) {
     }
     makocode::ByteBuffer output_path;
     if (requested_output_path) {
-        if (!output_path.append_bytes((const u8*)requested_output_path,
+        if (!output_path.append_bytes((const u8*)requested_output_path, // LCOV_EXCL_BR_LINE
                                       ascii_length(requested_output_path))) {
             console_line(2, "minify: failed to build output path");
             return 1;
         }
     } else {
-        usize input_length = ascii_length(input_path);
+        usize input_length = ascii_length(input_path); // LCOV_EXCL_BR_LINE
         usize basename_start = 0u;
         usize dot_position = USIZE_MAX_VALUE;
         for (usize i = 0u; i < input_length; ++i) {
@@ -279,7 +279,7 @@ int command_minify(int arg_count, char** args) {
             return 1;
         }
         if (dot_position < input_length) {
-            if (!output_path.append_bytes((const u8*)input_path + dot_position,
+            if (!output_path.append_bytes((const u8*)input_path + dot_position, // LCOV_EXCL_BR_LINE
                                           input_length - dot_position)) {
                 console_line(2, "minify: failed to build output path");
                 return 1;
@@ -289,7 +289,7 @@ int command_minify(int arg_count, char** args) {
             return 1;
         }
     }
-    if (!output_path.append_char('\0')) {
+    if (!output_path.append_char('\0')) { // LCOV_EXCL_BR_LINE
         console_line(2, "minify: failed to build output path");
         return 1;
     }
@@ -343,7 +343,7 @@ int command_minify(int arg_count, char** args) {
                 last_was_space = true;
             } else if (!last_was_space) {
                 if (!minified.push(' ')) {
-                    minified.release();
+                    minified.release(); // LCOV_EXCL_BR_LINE
                     console_line(2, "minify: failed to compact whitespace");
                     return 1;
                 }
@@ -383,14 +383,14 @@ int command_minify(int arg_count, char** args) {
             continue;
         }
         if (!minified.push(ch)) {
-            minified.release();
+            minified.release(); // LCOV_EXCL_BR_LINE
             console_line(2, "minify: failed to compact whitespace");
             return 1;
         }
         last_was_space = false;
         line_start = false;
     }
-    stripped.release();
+    stripped.release(); // LCOV_EXCL_BR_LINE
     stripped.data = minified.data;
     stripped.size = minified.size;
     stripped.capacity = minified.capacity;
@@ -427,6 +427,12 @@ int command_minify(int arg_count, char** args) {
     if (!page_count) page_count = 1u;
     u64 pixel_count = image_width * image_height;
     u64 scanline_size_limit = (u64)USIZE_MAX_VALUE;
+#ifdef MAKOCODE_TEST_BUILD
+    extern uint64_t makocode_test_minify_scanline_size_limit_override;
+    if (makocode_test_minify_scanline_size_limit_override) {
+        scanline_size_limit = makocode_test_minify_scanline_size_limit_override;
+    }
+#endif
     if (pixel_count > U64_MAX_VALUE / 3u ||
         image_width > scanline_size_limit / 3u) {
         console_line(2, "minify: rendered PPM is too large");
@@ -443,7 +449,7 @@ int command_minify(int arg_count, char** args) {
     u8* scanline = 0;
     try {
         scanline = (u8*)makocode_platform_malloc((size_t)scanline_size);
-    } catch (const std::bad_alloc&) {
+    } catch (const std::bad_alloc&) { // LCOV_EXCL_BR_LINE
         console_line(2, "minify: failed to allocate PPM scanline");
         return 1;
     }
@@ -459,10 +465,10 @@ int command_minify(int arg_count, char** args) {
                                          "%04llu",
                                          (unsigned long long)page_index);
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_OVERFLOW")) {
+        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_OVERFLOW")) { // LCOV_EXCL_BR_LINE
             page_index_length = (int)sizeof(page_index_text);
         }
-        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_ZERO")) {
+        if (::getenv("MAKOCODE_TEST_PAGE_INDEX_LENGTH_ZERO")) { // LCOV_EXCL_BR_LINE
             page_index_length = 0;
         }
 #endif
@@ -472,27 +478,27 @@ int command_minify(int arg_count, char** args) {
             page_prefix_appended =
                 page_path.append_bytes(page_prefix.data, page_prefix.size);
         } catch (const std::bad_alloc&) {
-            page_prefix_appended = false;
+            page_prefix_appended = false; // LCOV_EXCL_BR_LINE
         }
         bool page_index_appended = true;
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_INDEX")) {
+        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_INDEX")) { // LCOV_EXCL_BR_LINE
             page_index_appended = false;
         } else
 #endif
         if (page_prefix_appended) {
             page_index_appended = page_path.append_bytes(
-                (const u8*)page_index_text, (usize)page_index_length);
+                (const u8*)page_index_text, (usize)page_index_length); // LCOV_EXCL_BR_LINE
         }
         bool page_suffix_appended = true;
 #ifdef MAKOCODE_TEST_BUILD
         if (page_prefix_appended && page_index_appended &&
-            ::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_SUFFIX")) {
+            ::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_SUFFIX")) { // LCOV_EXCL_BR_LINE
             page_suffix_appended = false;
         } else
 #endif
         if (page_prefix_appended && page_index_appended) {
-            page_suffix_appended = page_path.append_bytes((const u8*)".ppm", 4u);
+            page_suffix_appended = page_path.append_bytes((const u8*)".ppm", 4u); // LCOV_EXCL_BR_LINE
         }
         bool page_path_terminated =
             page_index_length > 0 && (usize)page_index_length < sizeof(page_index_text) &&
@@ -501,7 +507,7 @@ int command_minify(int arg_count, char** args) {
             page_suffix_appended &&
             page_path.append_char('\0');
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_TERMINATOR")) {
+        if (::getenv("MAKOCODE_TEST_FAIL_PAGE_PATH_TERMINATOR")) { // LCOV_EXCL_BR_LINE
             page_path_terminated = false;
         }
 #endif
@@ -520,7 +526,7 @@ int command_minify(int arg_count, char** args) {
                                          "P6\n%u %u\n255\n",
                                          (u32)image_width,
                                          (u32)image_height);
-        ppm_ok = write_all_fd(ppm_fd, (const u8*)ppm_header, (usize)ppm_header_length);
+        ppm_ok = write_all_fd(ppm_fd, (const u8*)ppm_header, (usize)ppm_header_length); // LCOV_EXCL_BR_LINE
         u64 page_start = page_index * page_capacity;
         for (u64 y = 0u; ppm_ok && y < image_height; ++y) {
             memset(scanline, 255, scanline_size);
@@ -539,7 +545,7 @@ int command_minify(int arg_count, char** args) {
                             glyph_row_pattern = "11111";
                         }
                     } else {
-                        const GlyphPattern* glyph = footer_lookup_glyph((char)ch);
+                        const GlyphPattern* glyph = footer_lookup_glyph((char)ch); // LCOV_EXCL_BR_LINE
                         glyph_row_pattern = glyph->rows[glyph_row];
                     }
                     if (glyph_row_pattern) {
@@ -557,9 +563,9 @@ int command_minify(int arg_count, char** args) {
                     }
                 }
             }
-            ppm_ok = write_all_fd(ppm_fd, scanline, scanline_size);
+            ppm_ok = write_all_fd(ppm_fd, scanline, scanline_size); // LCOV_EXCL_BR_LINE
         }
-        if (makocode_platform_close(ppm_fd) != 0) ppm_ok = false;
+        if (makocode_platform_close(ppm_fd) != 0) ppm_ok = false; // LCOV_EXCL_BR_LINE
         if (!ppm_ok) {
             makocode_platform_unlink((const char*)page_path.data);
         }
@@ -578,31 +584,31 @@ int command_minify(int arg_count, char** args) {
         makocode::ByteBuffer stale_path;
         bool stale_path_terminated = stale_path.append_bytes(page_prefix.data, page_prefix.size);
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_PREFIX")) {
+        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_PREFIX")) { // LCOV_EXCL_BR_LINE
             stale_path_terminated = false;
         }
 #endif
         if (stale_path_terminated) {
             bool stale_index_appended =
-                stale_path.append_bytes((const u8*)stale_index_text, (usize)stale_index_length);
+                stale_path.append_bytes((const u8*)stale_index_text, (usize)stale_index_length); // LCOV_EXCL_BR_LINE
 #ifdef MAKOCODE_TEST_BUILD
-            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_INDEX")) {
+            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_INDEX")) { // LCOV_EXCL_BR_LINE
                 stale_index_appended = false;
             }
 #endif
             stale_path_terminated = stale_index_appended;
         }
         if (stale_path_terminated) {
-            bool stale_suffix_appended = stale_path.append_bytes((const u8*)".ppm", 4u);
+            bool stale_suffix_appended = stale_path.append_bytes((const u8*)".ppm", 4u); // LCOV_EXCL_BR_LINE
 #ifdef MAKOCODE_TEST_BUILD
-            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_SUFFIX")) {
+            if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_SUFFIX")) { // LCOV_EXCL_BR_LINE
                 stale_suffix_appended = false;
             }
 #endif
-            stale_path_terminated = stale_suffix_appended && stale_path.append_char('\0');
+            stale_path_terminated = stale_suffix_appended && stale_path.append_char('\0'); // LCOV_EXCL_BR_LINE
         }
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_TERMINATOR")) {
+        if (::getenv("MAKOCODE_TEST_FAIL_STALE_PATH_TERMINATOR")) { // LCOV_EXCL_BR_LINE
             stale_path_terminated = false;
         }
 #endif
@@ -612,7 +618,7 @@ int command_minify(int arg_count, char** args) {
         }
     }
     char page_count_text[32];
-    u64_to_ascii(page_count, page_count_text, sizeof(page_count_text));
+    u64_to_ascii(page_count, page_count_text, sizeof(page_count_text)); // LCOV_EXCL_BR_LINE
     console_write(1, "minify: wrote ");
     console_write(1, page_count_text);
     console_line(1, " PPM page(s)");

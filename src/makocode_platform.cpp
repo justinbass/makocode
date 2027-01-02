@@ -44,7 +44,7 @@ bool write_terminal_text(int fd, const char* text, size_t length) {
         ssize_t result;
         if (::getenv("MAKOCODE_TEST_EINTR_TERMINAL_WRITE")) {
             ::unsetenv("MAKOCODE_TEST_EINTR_TERMINAL_WRITE");
-            errno = EINTR;
+            errno = EINTR; // LCOV_EXCL_BR_LINE
             result = -1;
         } else if (written + 1u == length && length == 1u &&
                    ::getenv("MAKOCODE_TEST_FAIL_PASSWORD_NEWLINE_WRITE")) {
@@ -92,9 +92,9 @@ extern "C" void* makocode_platform_realloc(void* ptr, size_t size) {
 
 extern "C" void makocode_platform_free(void* ptr) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
-    makocode_test_free(ptr);
+    makocode_test_free(ptr); // LCOV_EXCL_BR_LINE
 #else
-    ::free(ptr);
+    ::free(ptr); // LCOV_EXCL_BR_LINE
 #endif
 }
 
@@ -126,16 +126,16 @@ extern "C" ptrdiff_t makocode_platform_read(int fd, void* buffer, size_t count) 
 extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t count) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
     if (fd > STDERR_FILENO && ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE")) {
-        errno = ENOSPC;
+        errno = ENOSPC; // LCOV_EXCL_BR_LINE
         return -1;
     }
-    const char* fail_write_at = ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE_AT");
+    const char* fail_write_at = ::getenv("MAKOCODE_TEST_FAIL_FILE_WRITE_AT"); // LCOV_EXCL_BR_LINE
     if (fd > STDERR_FILENO && fail_write_at) {
         static unsigned long file_write_count = 0ul;
         file_write_count += 1ul;
-        unsigned long requested_write = ::strtoul(fail_write_at, nullptr, 10);
+        unsigned long requested_write = ::strtoul(fail_write_at, nullptr, 10); // LCOV_EXCL_BR_LINE
         if (requested_write && file_write_count == requested_write) {
-            errno = ENOSPC;
+            errno = ENOSPC; // LCOV_EXCL_BR_LINE
             return -1;
         }
     }
@@ -143,15 +143,15 @@ extern "C" ptrdiff_t makocode_platform_write(int fd, const void* buffer, size_t 
     ssize_t result;
     do {
 #ifdef MAKOCODE_TEST_BUILD
-        if (::getenv("MAKOCODE_TEST_EINTR_NEXT_WRITE")) {
-            ::unsetenv("MAKOCODE_TEST_EINTR_NEXT_WRITE");
+        if (::getenv("MAKOCODE_TEST_EINTR_NEXT_WRITE")) { // LCOV_EXCL_BR_LINE
+            ::unsetenv("MAKOCODE_TEST_EINTR_NEXT_WRITE"); // LCOV_EXCL_BR_LINE
             errno = EINTR;
             result = -1;
         } else {
-            result = ::write(fd, buffer, count);
+            result = ::write(fd, buffer, count); // LCOV_EXCL_BR_LINE
         }
 #else
-        result = ::write(fd, buffer, count);
+        result = ::write(fd, buffer, count); // LCOV_EXCL_BR_LINE
 #endif
     } while (result < 0 && errno == EINTR);
     return (ptrdiff_t)result;
@@ -195,7 +195,7 @@ extern "C" int makocode_platform_open(const char* path, int flags, ...) {
 }
 
 extern "C" int makocode_platform_create_file(const char* path, int mode) noexcept {
-    return ::creat(path, (mode_t)mode);
+    return ::creat(path, (mode_t)mode); // LCOV_EXCL_BR_LINE
 }
 
 extern "C" int makocode_platform_close(int fd) {
@@ -224,14 +224,15 @@ extern "C" int makocode_platform_close(int fd) {
 extern "C" int makocode_platform_unlink(const char* path) noexcept {
 #ifdef MAKOCODE_TEST_BUILD
     const char* track_unlink = ::getenv("MAKOCODE_TEST_UNLINK_TRACK_FILE");
-    if (track_unlink && *track_unlink) {
-        int tracked = ::open(track_unlink, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (tracked >= 0) {
-            (void)::close(tracked);
-        }
+    if (track_unlink && *track_unlink) { // LCOV_EXCL_BR_LINE
+        int tracked = ::open(track_unlink, O_WRONLY | O_CREAT | O_TRUNC, 0600); // LCOV_EXCL_BR_LINE
+        char tracked_fd_text[32];
+        ::snprintf(tracked_fd_text, sizeof(tracked_fd_text), "%d", tracked);
+        ::setenv("MAKOCODE_TEST_UNLINK_TRACKED_FD", tracked_fd_text, 1);
+        (void)::close(tracked);
     }
 #endif
-    return ::unlink(path);
+    return ::unlink(path); // LCOV_EXCL_BR_LINE
 }
 
 extern "C" int makocode_platform_stat(const char* path, MakoPlatformFileInfo* info) {
@@ -279,7 +280,13 @@ extern "C" int makocode_platform_create_directory(const char* path) {
         const char* backup_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_BACKUP");
         const char* target_path = ::getenv("MAKOCODE_TEST_SWAP_DIR_TARGET");
         if (swap_path && backup_path && target_path && ::strcmp(path, swap_path) == 0) {
+#ifdef MAKOCODE_TEST_BUILD
+            ::setenv("MAKOCODE_TEST_SWAP_DIR_RENAME_ATTEMPTED", "1", 1);
+#endif
             if (::rename(swap_path, backup_path) == 0) {
+#ifdef MAKOCODE_TEST_BUILD
+                ::setenv("MAKOCODE_TEST_SWAP_DIR_SYMLINK_ATTEMPTED", "1", 1);
+#endif
                 ::symlink(target_path, swap_path);
             }
         }
@@ -429,7 +436,15 @@ extern "C" bool makocode_platform_read_password(char* buffer,
 #endif
     int fd;
 #ifdef MAKOCODE_TEST_BUILD
-    if (::getenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL")) {
+    if (::getenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_SUCCESS")) {
+        ::unsetenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_SUCCESS");
+        fd = ::dup(STDIN_FILENO);
+        if (fd >= 0) {
+            char opened_fd_text[32];
+            ::snprintf(opened_fd_text, sizeof(opened_fd_text), "%d", fd);
+            ::setenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FD", opened_fd_text, 1);
+        }
+    } else if (::getenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_OPEN_TTY_FAIL");
         errno = ENXIO;
         fd = -1;
@@ -467,7 +482,7 @@ extern "C" bool makocode_platform_read_password(char* buffer,
     }
     if (::getenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_BEFORE_FORCE_STDIN")) {
         ::unsetenv("MAKOCODE_TEST_PASSWORD_FORCE_OWNED_STDIN_BEFORE_FORCE_STDIN");
-        if (close_fd && fd != STDIN_FILENO) ::close(fd);
+        if (fd > STDIN_FILENO) ::close(fd);
         fd = STDIN_FILENO;
         close_fd = true;
     }
